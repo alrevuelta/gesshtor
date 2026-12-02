@@ -2,7 +2,7 @@
 //! en este orden) y, si no sale siempre, cuándo sale. Añadir una sección es una línea aquí; su letra, minúscula y
 //! una de las reservadas para navegar (`RESERVADAS`).
 
-use super::{anios, declaraciones, empleo, facturas, gastos, impuestos, inicio, inversiones, utilidades, Seccion};
+use super::{anios, declaraciones, empleo, facturas, gastos, impuestos, inicio, utilidades, Seccion};
 use ratatui::style::Color;
 
 /// Las letras de las secciones (las que hay y las que vendrán): ninguna pantalla las usa salvo escribiendo.
@@ -13,7 +13,8 @@ pub fn secciones() -> Vec<Seccion> {
         Seccion::new('r', "Resumen", vec![Box::new(inicio::Inicio::default()), Box::new(anios::Anios::default()), Box::new(declaraciones::Declaraciones::default())]),
         Seccion::new('e', "Empleo", empleo::pantallas()).si(|s| s.empleo),
         Seccion::new('a', "Autónomo", vec![Box::new(facturas::Facturas::default()), Box::new(gastos::Gastos::default()), Box::new(impuestos::Impuestos::default())]).si(|s| s.autonomo),
-        Seccion::new('p', "Patrimonio", inversiones::pantallas()),
+        // Patrimonio, quitada del menú por ahora: para volver a ponerla, descomentar esta línea (y `inversiones` arriba).
+        // Seccion::new('p', "Patrimonio", inversiones::pantallas()),
         Seccion::new('u', "Utilidades", vec![Box::new(utilidades::Calculadora::asalariado()), Box::new(utilidades::Calculadora::autonomo())]),
     ]
 }

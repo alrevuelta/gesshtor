@@ -802,11 +802,22 @@ impl Pantalla for Fuera {
 
 #[cfg(test)]
 mod tests {
-    use super::super::prueba::{app_con, cargar, caso, ir, pantalla, teclas};
+    use super::super::prueba::{cargar, caso, ir, pantalla, teclas};
+    use super::super::{App, Seccion};
     use crate::dominio::fmt::anio_actual;
     use crate::dominio::fuente::Fuente;
     use crate::dominio::inversiones::{Bien, Cartera, Clase, Cobro, Operacion, Posicion};
     use crate::dominio::Datos;
+    use std::path::Path;
+
+    /// Patrimonio está fuera del menú por ahora (ver `menu::secciones`): para probar sus pantallas, se vuelve a poner
+    /// donde estaba, delante de Utilidades. Al volver al menú, sobra.
+    fn app_con(d: Datos, dir: &Path) -> App {
+        let mut a = super::super::prueba::app_con(d, dir);
+        let u = a.secciones.iter().position(|s| s.tecla == 'u').unwrap_or(a.secciones.len());
+        a.secciones.insert(u, Seccion::new('p', "Patrimonio", super::pantallas()));
+        a
+    }
 
     /// Una cartera inventada de este año: una venta con ganancia, otra con pérdida, un dividendo de fuera y lo que
     /// había el 31 de diciembre pasado.

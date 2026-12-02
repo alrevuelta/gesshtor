@@ -1,4 +1,4 @@
-//! La app: secciones (Resumen, Empleo, Autónomo, Patrimonio, Utilidades) con sus pestañas, el año, la barra de abajo
+//! La app: secciones (Resumen, Empleo, Autónomo, Utilidades; Patrimonio, por ahora fuera del menú) con sus pestañas, el año, la barra de abajo
 //! y el bucle de teclas. Se navega con la letra de la sección (`r`, `e`, `a`, `i`, `u`) y el número de la pestaña
 //! (`1`, `2`…). Cada pantalla es un fichero de esta carpeta (y sus partes, `anios_*.rs`, `empleo_*.rs`…); el menú,
 //! en `menu.rs`; tu gestor, debajo del menú, en `gestor.rs`.
@@ -967,7 +967,7 @@ impl App {
     }
 
     /// Lo que dice la barra de abajo, en `ancho` columnas: una fila (o dos), cada una con lo de la izquierda y lo de
-    /// la derecha. A la izquierda, cómo se navega («r e a p u sección   1 2 3 pestaña»; solo con el carril: sin él
+    /// la derecha. A la izquierda, cómo se navega («r e a u sección   1 2 3 pestaña»; solo con el carril: sin él
     /// se ve arriba) y las teclas de la pantalla (y «- + año» si la pantalla usa el año); a la derecha, «G cambiar
     /// gestor   S traer lo último     ? ayuda   q salir» (la G, solo con el carril, donde está el gestor).
     ///
@@ -992,7 +992,7 @@ impl App {
         let gris = tema::apagado();
         let letras: Vec<char> = self.visibles().iter().map(|&i| self.secciones[i].tecla).collect();
         let pestanas = self.secciones[self.activa].pantallas.len();
-        // Lo de navegar, en dos trozos (las secciones y las pestañas): 0, entero; 1, sin las palabras («r e a p u» y
+        // Lo de navegar, en dos trozos (las secciones y las pestañas): 0, entero; 1, sin las palabras («r e a u» y
         // «1 2 3»); 2, nada.
         let nav_trozos = |nivel: u8| {
             let (mut secciones, mut numeros): (Vec<Span<'static>>, Vec<Span<'static>>) = (Vec::new(), Vec::new());
@@ -1017,7 +1017,7 @@ impl App {
             }
             [secciones, numeros]
         };
-        // En una fila: «r e a p u sección   1 2 3 pestaña».
+        // En una fila: «r e a u sección   1 2 3 pestaña».
         let nav = |nivel: u8| {
             let [mut v, numeros] = nav_trozos(nivel);
             if !numeros.is_empty() {
@@ -1342,17 +1342,17 @@ mod tests {
         assert_eq!(filas[2].chars().position(|c| c == '▀'), Some(super::CONTENIDO as usize + "1 Sueldo     ".len()), "{p}");
         // Y abajo, cómo se navega, solo si cabe con las teclas de la pantalla (en Nóminas no: las letras ya están en
         // el menú; ver `el_pie_da_prioridad_a_las_teclas_de_la_pantalla`).
-        assert!(filas[34].starts_with("    n nueva") && !filas[34].contains("r e a p u"), "{p}");
+        assert!(filas[34].starts_with("    n nueva") && !filas[34].contains("r e a u"), "{p}");
         // Con la terminal estrecha, arriba: el nombre y las letras de las secciones (la tuya, con su nombre) y,
         // debajo, las pestañas de la tuya.
         let p = pantalla(&mut a, 80, 24);
         let filas: Vec<&str> = p.lines().collect();
-        assert!(filas[0].contains("GESSHTOR") && filas[0].contains("r   e  Empleo  a  p  u"), "{p}");
+        assert!(filas[0].contains("GESSHTOR") && filas[0].contains("r   e  Empleo  a  u"), "{p}");
         assert!(filas[1].contains("1 Sueldo") && filas[1].contains("2 Nóminas"), "{p}");
         // Y en la ayuda.
         teclas(&mut a, "?");
         let p = pantalla(&mut a, 120, 36);
-        assert!(p.lines().any(|l| l.contains("r e a p u ") && l.contains("ir a una sección: Resumen, Empleo, Autónomo")), "{p}");
+        assert!(p.lines().any(|l| l.contains("r e a u ") && l.contains("ir a una sección: Resumen, Empleo, Autónomo")), "{p}");
     }
 
     /// El nombre de arriba a la izquierda: sus dos filas miden lo mismo (una celda por carácter), caben antes de la
@@ -1433,11 +1433,11 @@ mod tests {
         let mut a = app();
         // Con sitio de sobra (Inicio tiene una sola tecla), todo entero, en una fila.
         let p = pie(&mut a, 120, 36);
-        assert_eq!(p, format!("    r a p u sección   1 2 3 pestaña     Tab más{}G cambiar gestor   S traer lo último     ? ayuda   q salir", " ".repeat(11)));
+        assert_eq!(p, format!("    r a u sección   1 2 3 pestaña     Tab más{}G cambiar gestor   S traer lo último     ? ayuda   q salir", " ".repeat(13)));
         assert!(fila(&mut a, 120, 36, 3).trim().is_empty());
         // Más estrecho, sin las palabras de navegar.
         let p = pie(&mut a, 100, 30);
-        assert!(p.starts_with("    r a p u   1 2 3     Tab más") && p.ends_with("G cambiar gestor   S traer lo último     ? ayuda   q salir"), "{p}");
+        assert!(p.starts_with("    r a u   1 2 3     Tab más") && p.ends_with("G cambiar gestor   S traer lo último     ? ayuda   q salir"), "{p}");
         // Sin carril, sin la G.
         assert!(pie(&mut a, 80, 24).ends_with("    S traer lo último     ? ayuda   q salir"));
         // En Facturas no caben en una: en dos, en columnas, con lo de navegar delante y lo de siempre a la derecha.
@@ -1445,8 +1445,8 @@ mod tests {
         assert_eq!(
             [fila(&mut a, 120, 36, 3), pie(&mut a, 120, 36)],
             [
-                "    r a p u sección   n nueva     c cobrada       f filtro   C clientes   o doc          G cambiar gestor    ? ayuda",
-                "    1 2 3 pestaña     Enter ver   ← → trimestre   / buscar   D duplicar   - + año        S traer lo último   q salir",
+                "    r a u sección   n nueva     c cobrada       f filtro   C clientes   o doc            G cambiar gestor    ? ayuda",
+                "    1 2 3 pestaña   Enter ver   ← → trimestre   / buscar   D duplicar   - + año          S traer lo último   q salir",
             ]
         );
         // A 80 columnas, sin lo de navegar, con «S traer» y a dos espacios.
@@ -1498,20 +1498,21 @@ mod tests {
         let b = term.backend().buffer().clone();
         let p = pantalla(&mut a, w, h);
         let filas: Vec<&str> = p.lines().collect();
-        // Las cinco secciones (de la 4 a la 12), aire, el nombre (14), el dibujo (15 a 27), el tablero (28), el
-        // faldón (29 a 31) y las patas (32); la 33 (la de los avisos, libre en el carril), de aire.
+        // Las cuatro secciones (de la 4 a la 10), aire, el nombre (12), el dibujo (13 a 25), el tablero (26), el
+        // faldón (27 a 29) y las patas (30); debajo, aire. Con Patrimonio (cinco secciones), todo dos filas más abajo y
+        // las patas en la 32: también cabría, con una fila de aire encima de la barra de abajo.
         let carril = |k: usize| filas[k].chars().take(super::CONTENIDO as usize).collect::<String>();
-        assert!(carril(12).contains("u   Utilidades") && carril(13).trim().is_empty(), "{p}");
-        assert!(filas[14].starts_with("  Mari Carmen"), "{p}");
-        let fin = 14 + gestor::ALTO_BLOQUE as usize - 1;
-        assert_eq!(fin, h as usize - 4, "con una fila de aire encima de la barra de abajo");
-        for (k, t) in [(29, "⇣ arrastra aquí"), (30, "facturas, gastos y"), (31, "nóminas (PDF, foto)")] {
+        assert!(carril(10).contains("u   Utilidades") && carril(11).trim().is_empty(), "{p}");
+        assert!(filas[12].starts_with("  Mari Carmen"), "{p}");
+        let fin = 12 + gestor::ALTO_BLOQUE as usize - 1;
+        assert!(fin + 2 <= h as usize - 4, "con una sección más también cabría, con una fila de aire encima de la barra de abajo");
+        for (k, t) in [(27, "⇣ arrastra aquí"), (28, "facturas, gastos y"), (29, "nóminas (PDF, foto)")] {
             assert!(carril(k).contains(t), "fila {k}: {p}");
         }
         assert!(carril(fin).trim().is_empty(), "las patas, solas: {p}");
         assert!(filas[h as usize - 2].contains("G cambiar gestor"), "{p}");
         // El dibujo: de la columna 2 a la 21, en color; nada del carril en las columnas 22 y 23, ni del contenido.
-        let pintadas = (15..28).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| b[(x, y)].symbol() == "▀" && x < super::CONTENIDO);
+        let pintadas = (13..26).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| b[(x, y)].symbol() == "▀" && x < super::CONTENIDO);
         assert!(pintadas.clone().all(|(x, _)| (2..22).contains(&x)), "el dibujo, de la 2 a la 21");
         assert!(pintadas.count() > 100, "el dibujo se ve");
         for y in 0..h - 2 {
@@ -1528,7 +1529,7 @@ mod tests {
         let filas: Vec<String> = p.lines().map(|l| l.chars().take(super::CONTENIDO as usize).collect()).collect();
         let nombre = filas.iter().position(|l| l.contains("Mari Carmen")).unwrap();
         assert!(filas[nombre + 2].contains("arrastra aquí"), "el tablero justo debajo del nombre: {p}");
-        assert!(!pantalla(&mut a, 120, 20).contains("arrastra aquí"));
+        assert!(!pantalla(&mut a, 120, 18).contains("arrastra aquí"));
         assert!(!pantalla(&mut a, 80, 24).contains("arrastra aquí"));
     }
 
@@ -1555,7 +1556,7 @@ mod tests {
         assert_eq!(a.ctx.datos.gestor, "hermanos-martinez");
         assert!(aviso(&a).contains("Hermanos Martínez"), "{}", aviso(&a));
         let p = pantalla(&mut a, 120, 36);
-        assert!(!p.contains("Elige a tu gestor") && p.lines().nth(12).unwrap().starts_with("  Hermanos Martínez"), "{p}");
+        assert!(!p.contains("Elige a tu gestor") && p.lines().nth(10).unwrap().starts_with("  Hermanos Martínez"), "{p}");
         // Esc: se queda el que había.
         teclas(&mut a, "G<right><right><esc>");
         assert_eq!(a.ctx.datos.gestor, "hermanos-martinez");
@@ -1683,7 +1684,7 @@ mod tests {
         teclas(&mut a, "+");
         assert_eq!(a.ctx.anio, hoy);
         teclas(&mut a, "3<tab>");
-        assert_eq!(a.titulo_activa(), "Este año", "la sección siguiente: Patrimonio");
+        assert_eq!(a.titulo_activa(), "Calcula tu sueldo", "la sección siguiente: Utilidades");
         teclas(&mut a, "<s-tab>");
         assert_eq!(a.titulo_activa(), "Modelos");
         teclas(&mut a, "r2o");

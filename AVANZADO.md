@@ -74,8 +74,8 @@ A la izquierda, el nombre y las secciones (arriba si la terminal es estrecha); a
 (`1`, `2`, `3`) y, a su lado, el año que ves («‹ 2026 ›»), que se cambia con `-` y `+` (no sale donde no cuenta:
 Inicio, tus clientes, la calculadora y Declaraciones con todos los años); a la derecha, tu nombre, la fecha y si está
 al día. Abajo, las teclas de la pantalla. Los colores, uno por sección, están todos en `tui::widgets::tema`. Las
-secciones salen si te tocan: Empleo si tienes o tuviste nómina, Autónomo si lo eres o lo fuiste (Patrimonio,
-siempre).
+secciones salen si te tocan: Empleo si tienes o tuviste nómina, Autónomo si lo eres o lo fuiste. Patrimonio está,
+por ahora, fuera del menú (comentada en `tui::menu`); lo de abajo sobre ella vale para cuando vuelva.
 
 | Sección | Entradas |
 |---|---|
@@ -104,8 +104,8 @@ diciembre), sin hijos ni discapacidad, sin otras rentas y en la comunidad de tu 
 mínimos, reducción y deducción del trabajo) están en `hacienda/irpf.rs`, de 2022 a 2025; para otros años se
 usan las más cercanas y se dice.
 
-Se navega con letras y números: la letra de cada sección (`r` Resumen, `e` Empleo, `a` Autónomo, `p` Patrimonio,
-`u` Utilidades) y, dentro, el número de cada pestaña (`1`, `2`, `3`…), que el menú lleva al lado. Así
+Se navega con letras y números: la letra de cada sección (`r` Resumen, `e` Empleo, `a` Autónomo, `u` Utilidades;
+`p`, Patrimonio, reservada mientras no está) y, dentro, el número de cada pestaña (`1`, `2`, `3`…), que el menú lleva al lado. Así
 `a2` es Gastos y `r3`, Declaraciones. Esas letras y números están reservados: ninguna pantalla los usa, salvo
 escribiendo (en un campo, una búsqueda o un formulario), donde se escriben. `Tab` pasa a la pestaña siguiente, `o`
 abre el PDF, `S` trae lo último de Hacienda y la Seguridad Social, `!` enseña lo que no se ha podido leer o traer
