@@ -30,8 +30,10 @@ privada se queda en memoria mientras la app está abierta.
 - Solo habla con Hacienda (`agenciatributaria.gob.es`) y la Seguridad Social (`seg-social.es`): las redirecciones
   a cualquier otro sitio se cortan. Nada sale de tu ordenador hacia ningún otro lado, salvo dos cosas opcionales
   y apagadas por defecto: si activas la conexión con DEGIRO en Patrimonio, habla con `trader.degiro.nl`; y si
-  enciendes que Claude clasifique los documentos que arrastras (ver abajo), esos documentos, y solo esos, van a
-  Anthropic.
+  enciendes que Claude clasifique los documentos que arrastras (ver abajo: si tienes Claude Code, se pregunta al
+  abrir la app), esos documentos, y solo esos, van a Anthropic.
+- La primera vez que se abre, antes de la contraseña, un aviso que hay que aceptar: proyecto personal, orientativo,
+  sin garantía y bajo tu responsabilidad. Se acuerda en `gesshtor.json`, en la carpeta de tus datos.
 - La pantalla **Inicio**, en una columna: lo que hay por presentar y lo presentado del año, igual que en Autónomo ›
   Modelos (Enter, sus casillas; `d`, el trimestre entero; `o`, su PDF); cómo va tu año hasta hoy, en escalones como
   en Utilidades (lo que entró, − a dónde fue, = lo que te queda), lo que conviene apartar de ello para tu IRPF y
@@ -56,11 +58,14 @@ cerrado (ahí ya no se emite) se dice y no se guarda. Los gastos y las facturas 
 entran: así, si has perdido tu contabilidad, la rehaces y en Impuestos se compara trimestre a trimestre con lo que
 presentaste.
 
-Viene **apagado**, porque necesita Claude. Se enciende al abrir la app con una variable:
+Viene **apagado**, porque necesita Claude. Si tienes Claude Code (el comando `claude` en el PATH), al abrir la app
+te pregunta una vez si quieres usarlo, y se acuerda en `gesshtor.json`, en la carpeta de tus datos (para que vuelva
+a preguntar, borra de ahí `"claude"`). La variable manda sobre lo elegido:
 
 ```sh
 PANEL_CLASIFICAR=claude gesshtor --certificado …     # con Claude Code (el comando `claude`, con tu sesión)
 PANEL_CLASIFICAR=api ANTHROPIC_API_KEY=sk-ant-… gesshtor --certificado …   # con la API de Anthropic y tu clave
+PANEL_CLASIFICAR=no gesshtor --certificado …         # apagado, aunque dijeras que sí
 ```
 
 - Con `claude`, cada documento se copia a una carpeta temporal y `claude -p --model haiku` solo puede leer ese

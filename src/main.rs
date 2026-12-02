@@ -8,8 +8,8 @@
 //! subcarpetas: se abre la del NIF del certificado. `json`, para ver lo que entiende la app.
 use gesshtor::red::certificado::{Certificado, CLAVE_EN_EL_ENTORNO};
 use gesshtor::sincronizar;
-use gesshtor::{dominio::almacen, dominio::Datos, hacienda::lectura, tui};
-use std::io::Write;
+use gesshtor::{clasificar, dominio::almacen, dominio::fmt, dominio::Datos, hacienda::lectura, tui};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,6 +37,86 @@ Uso: gesshtor json FICHERO.pdf [AAAA_PP_MMM] | gesshtor json tgss [carpeta | --c
   json tgss --certificado RUTA
                       Lo trae ahora de la Seguridad Social con tu certificado (tus datos de
                       autónomo y tus nóminas de los últimos meses) y lo enseña, sin guardarlo.";
+
+/// El aviso que se acepta antes de usar la app (la primera vez; ver `al_empezar`).
+const AVISO: &str = "AVISO IMPORTANTE
+
+gesshtor es un proyecto personal y gratuito, sin relación con la Agencia Tributaria ni con la
+Seguridad Social. Lo que muestra y calcula es orientativo, puede tener errores y no es
+asesoramiento fiscal, laboral ni legal. Se ofrece tal cual, sin garantía de ningún tipo: sus
+autores no responden de ningún daño, sanción, recargo o perjuicio que se derive de su uso.
+Comprueba siempre los datos oficiales antes de presentar o pagar nada. Lo usas bajo tu
+exclusiva responsabilidad.";
+
+/// Lo que se pregunta si tienes Claude Code (una vez; ver `al_empezar`).
+const PREGUNTA_CLAUDE: &str = "Tienes Claude Code. ¿Quieres usarlo para que la app lea los documentos que arrastres
+(nóminas, facturas, tiques)? Cada uno se manda a Anthropic para entenderlo; si no, no se
+manda nada. (s/N): ";
+
+/// Lo que se recuerda en la carpeta de datos, en `gesshtor.json`: cuándo se aceptó el aviso y si se quiere usar
+/// Claude Code.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Default, PartialEq)]
+#[serde(default)]
+struct Preferencias {
+    /// Cuándo se aceptó el aviso («2026-12-02»); vacío, aún no.
+    aviso: String,
+    /// Con Claude Code: si se quiere que lea lo que arrastras (None: aún no se ha preguntado).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claude: Option<bool>,
+}
+
+const PREFERENCIAS: &str = "gesshtor.json";
+
+impl Preferencias {
+    fn de(dir: &Path) -> Preferencias {
+        std::fs::read_to_string(dir.join(PREFERENCIAS)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    fn guardar(&self, dir: &Path) {
+        let r = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(PREFERENCIAS), serde_json::to_string_pretty(self).unwrap_or_default()));
+        if let Err(e) = r {
+            eprintln!("No se ha podido guardar {}: {e}", dir.join(PREFERENCIAS).display());
+        }
+    }
+}
+
+/// «s», «sí», «si», «y», «yes» (en mayúsculas o no) es que sí; lo demás, también vacío, que no.
+fn es_si(t: &str) -> bool {
+    matches!(t.trim().to_lowercase().as_str(), "s" | "si" | "sí" | "y" | "yes")
+}
+
+fn preguntar(texto: &str) -> bool {
+    eprint!("{texto}");
+    let _ = std::io::stderr().flush();
+    let mut l = String::new();
+    std::io::stdin().read_line(&mut l).is_ok() && es_si(&l)
+}
+
+/// Antes de pedir la contraseña: el aviso (la primera vez, para aceptarlo; sin terminal, solo se enseña) y, si
+/// tienes Claude Code y no lo has dicho ya (ni con `PANEL_CLASIFICAR`), si quieres usarlo (`con_ventana`: solo si se
+/// abre la app, que es donde se arrastra). Lo elegido se recuerda en la carpeta de datos.
+fn al_empezar(dir: &Path, con_ventana: bool) {
+    let mut p = Preferencias::de(dir);
+    let interactivo = std::io::stdin().is_terminal();
+    if p.aviso.is_empty() {
+        eprintln!("\n{AVISO}\n");
+        if interactivo {
+            if !preguntar("¿Lo aceptas? Escribe «s» y pulsa Enter: ") {
+                salir_con("Sin aceptar el aviso, la app no se abre.");
+            }
+            p.aviso = fmt::hoy();
+            p.guardar(dir);
+        }
+    }
+    if con_ventana && interactivo && p.claude.is_none() && std::env::var_os(clasificar::VARIABLE).is_none() && clasificar::claude_instalado() {
+        eprintln!();
+        p.claude = Some(preguntar(PREGUNTA_CLAUDE));
+        p.guardar(dir);
+    }
+    if let Some(si) = p.claude {
+        clasificar::elegir_claude(si);
+    }
+}
 
 struct Opciones {
     dir: PathBuf,
@@ -164,6 +244,7 @@ fn main() {
         std::process::exit(if bien { 0 } else { 2 });
     }
     let o = opciones().unwrap_or_else(|e| salir_con(&e));
+    al_empezar(&o.dir, !o.sincronizar);
     let ruta = o.certificado.as_ref().expect("comprobado en opciones()");
     let cert = abrir_certificado(ruta).unwrap_or_else(|e| salir_con(&e));
     let dir = sincronizar::carpeta_de(&o.dir, &cert).unwrap_or_else(|e| salir_con(&e));
@@ -215,6 +296,19 @@ fn sin_ventana(ctx: &mut tui::Ctx, cert: &Certificado, todo: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lo que cuenta como «sí» (y vacío, que no) y lo que se recuerda: se guarda y se vuelve a leer igual; sin el
+    /// fichero, nada aceptado ni elegido.
+    #[test]
+    fn preferencias_y_respuestas() {
+        assert!(es_si("s\n") && es_si(" Sí ") && es_si("YES") && !es_si("") && !es_si("n") && !es_si("no"));
+        let dir = std::env::temp_dir().join(format!("gesshtor-pref-{}", gesshtor::dominio::uid()));
+        assert_eq!(Preferencias::de(&dir), Preferencias::default());
+        let p = Preferencias { aviso: "2026-12-02".into(), claude: Some(false) };
+        p.guardar(&dir);
+        assert_eq!(Preferencias::de(&dir), p);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// La contraseña de `$PANEL_CLAVE_CERTIFICADO` se quita del entorno de la app nada más usarla (aunque el
     /// certificado no se abra): así no la hereda ningún programa que lance la app.

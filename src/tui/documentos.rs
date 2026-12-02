@@ -911,7 +911,7 @@ mod tests {
         a.pegar(&p.to_string_lossy());
         assert!(!a.documentos.ocupado());
         let pant = pantalla(&mut a, 80, 24);
-        assert!(pant.contains("PANEL_CLASIFICAR=claude") && pant.contains("ANTHROPIC_API_KEY") && pant.contains("seguir"), "{pant}");
+        assert!(pant.contains("Claude Code") && pant.contains("ANTHROPIC_API_KEY") && pant.contains("seguir"), "{pant}");
         assert!(!pant.contains("Leyendo tus documentos") && !pant.contains("o abrir"), "{pant}");
         teclas(&mut a, "<enter>");
         assert!(!a.documentos.abierto());
