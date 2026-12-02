@@ -8,8 +8,10 @@ curl -fsSL https://raw.githubusercontent.com/alrevuelta/gesshtor/main/install.sh
 
 En Windows, el `.zip` de la última release. Los ejecutables para Linux, Mac (ARM e Intel) y Windows los hace el
 CI de GitHub (`.github/workflows/ci.yml`) en cada push, después de pasar las pruebas: se descargan desde la
-ejecución, en «Artifacts». Con una etiqueta (`git tag v0.1.0 && git push --tags`) salen además en una release, con
-su `SHA256SUMS`. El de Linux es estático (musl): sirve en cualquier distribución. No están firmados: en Mac, si lo
+ejecución, en «Artifacts». Para una release, créala en GitHub con su etiqueta («v0.1.1») y publícala: el CI compila
+para cada sistema y le sube los ejecutables y su `SHA256SUMS` (unos minutos; mientras, `install.sh` no los
+encuentra). La versión que dice la app (`gesshtor --version`) es la de la etiqueta: no hace falta tocar
+`Cargo.toml`. En Windows no se pasan las pruebas (dos dan por hecho las rutas con «/»). El de Linux es estático (musl): sirve en cualquier distribución. No están firmados: en Mac, si lo
 bajas con el navegador (con `install.sh` no pasa), quítale el bloqueo con `xattr -d com.apple.quarantine gesshtor`;
 en Windows, SmartScreen avisa la primera vez.
 

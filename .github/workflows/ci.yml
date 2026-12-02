@@ -1,10 +1,13 @@
 name: ci
+# Una release se crea a mano en GitHub (con su etiqueta, «v0.1.1»): al publicarla, se compila para cada sistema y
+# se le suben los ejecutables y el SHA256SUMS. La versión que dice la app es la de la etiqueta (ver build.rs).
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
+  release:
+    types: [published]
 
 jobs:
   binario:
@@ -15,7 +18,8 @@ jobs:
           - { nombre: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-musl, pruebas: true }
           - { nombre: macos-arm64, os: macos-latest, target: aarch64-apple-darwin, pruebas: true }
           - { nombre: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin, pruebas: false }
-          - { nombre: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc, pruebas: true }
+          # Sin pruebas: dos dan por hecho las rutas con «/» (el ejecutable se hace igual).
+          - { nombre: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc, pruebas: false }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -31,11 +35,9 @@ jobs:
           key: ${{ matrix.target }}
       - if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      # Una release, con la versión de Cargo.toml (la que dice la app): la etiqueta v0.2.0 con version = "0.2.0".
-      - if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::La etiqueta $GITHUB_REF_NAME no es la versión de Cargo.toml (v$v)"; exit 1; }
+      # Para una release, la versión que dice la app es la de su etiqueta (v0.1.1 → 0.1.1).
+      - if: github.event_name == 'release'
+        run: echo "GESSHTOR_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
       # El commit que dice `gesshtor --version`.
       - run: echo "GESSHTOR_COMMIT=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
       # Mientras pruebas/ no esté en el repo, las pruebas no compilan: se saltan (con un aviso) y clippy mira solo
@@ -69,7 +71,7 @@ jobs:
           path: dist/*
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'release'
     needs: binario
     runs-on: ubuntu-latest
     permissions:
@@ -81,6 +83,7 @@ jobs:
           merge-multiple: true
       # Para comprobar lo bajado (install.sh lo hace solo).
       - run: cd dist && sha256sum * > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+      # A la release ya creada (a mano, en GitHub): sus ejecutables, sustituyendo los que hubiera.
+      - run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

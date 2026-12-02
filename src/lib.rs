@@ -27,4 +27,4 @@ pub mod tui;
 
 /// La versión y el commit del que sale el ejecutable («0.1.0 · 1a2b3c4d5e6f», «-sucio» si había cambios sin
 /// commit): lo pone `build.rs`.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " · ", env!("GESSHTOR_COMMIT"));
+pub const VERSION: &str = concat!(env!("GESSHTOR_VERSION"), " · ", env!("GESSHTOR_COMMIT"));

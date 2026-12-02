@@ -17,6 +17,12 @@ fn main() {
     });
     println!("cargo::rustc-env=GESSHTOR_COMMIT={commit}");
     println!("cargo::rerun-if-env-changed=GESSHTOR_COMMIT");
+    // La versión: la de la release para la que se compila (`$GESSHTOR_VERSION`, de su etiqueta: «v0.1.1» → «0.1.1»);
+    // si no, la de Cargo.toml.
+    let version = std::env::var("GESSHTOR_VERSION").ok().map(|v| v.trim().trim_start_matches('v').to_string()).filter(|v| !v.is_empty());
+    let version = version.unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_default());
+    println!("cargo::rustc-env=GESSHTOR_VERSION={version}");
+    println!("cargo::rerun-if-env-changed=GESSHTOR_VERSION");
     // Se vuelve a mirar si cambia el código o git (otro commit, algo añadido); solo lo que existe, para no
     // recompilar siempre.
     for p in ["build.rs", "Cargo.toml", "Cargo.lock", "src", ".git/HEAD", ".git/index", ".git/refs", ".git/packed-refs"] {
