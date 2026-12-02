@@ -69,6 +69,14 @@ mod fallos {
         let base = dl("Fecha alta como autónomo", "01/03/2021") + &dl("Base de cotización actual", "No consta");
         assert_eq!(importass::leer_perfil(&base).unwrap().cotizacion.base, None, "sin cifras: no hay");
         assert_eq!(codigo(importass::leer_perfil(&base.replace("No consta", "1.0.00 €"))), "TGSS_PERFIL_IMPORTE");
+        // Sin tus datos y con un aviso de la Seguridad Social en su lugar (así sale cuando su servicio no va): se dice
+        // lo que dice ella, con su código. Un aviso de éxito (una regularización pendiente) no es eso.
+        let aviso = r#"<h1>Datos de trabajo autónomo</h1><section id="datos-situacion"><div class="ss-notification ss-notification--warning" role="alert"><p><span class="ssi" title="Información"></span>En estos momentos no podemos mostrar información.</p></div></section>"#;
+        let e = importass::leer_perfil(aviso).unwrap_err();
+        assert_eq!(e.codigo, "TGSS_PERFIL_NO_DISPONIBLE");
+        assert!(e.mensaje.contains("dice «En estos momentos no podemos mostrar información».") && e.mensaje.contains("Es cosa suya"), "{}", e.mensaje);
+        let exito = r#"<div class="ss-notification ss-notification--success"><p>Pendiente de notificación</p></div>"#;
+        assert_eq!(codigo(importass::leer_perfil(exito)), "TGSS_PERFIL_SIN_ALTA");
         // Los recibos: sin la lista es un fallo; con ella y vacía, ninguno.
         assert_eq!(codigo(importass::leer_recibos("<p>Hemos renovado esta página</p>")), "TGSS_RECIBOS_SIN_LISTA");
         assert!(importass::leer_recibos(r#"<div class="quota-history"></div>"#).unwrap().0.is_empty());

@@ -19,7 +19,7 @@ use crate::informe::calculadora::{
 };
 use crate::tgss::reglas;
 use crate::tui::texto::envolver;
-use crate::tui::widgets::{Entrada, derecha, guia, tema, titulo_bloque};
+use crate::tui::widgets::{Entrada, derecha, en_banda, escalon, guia, lo_que_pagas, tema, titulo_bloque};
 use crate::tui::{Ctx, Pantalla};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -187,54 +187,6 @@ fn leer_importe(s: &str) -> Option<f64> {
 /// Un importe para escribir encima: «30000», «1234,5».
 fn para_escribir(x: f64) -> String {
     fmt::num(x).replace('.', "").trim_end_matches(",00").to_string()
-}
-
-/// La línea de lo que te queda al mes, sobre su fondo: la etiqueta, con dos de margen, y la cifra acabando en `fin`,
-/// sin puntos; las dos en negrita y en `st`.
-fn en_banda(et: &str, cifra: String, st: Style, fin: u16) -> Line<'static> {
-    let hueco = (fin as usize)
-        .saturating_sub(2 + et.chars().count() + cifra.chars().count())
-        .max(1);
-    Line::from(vec![
-        Span::raw("  "),
-        Span::styled(et.to_string(), st),
-        Span::raw(" ".repeat(hueco)),
-        Span::styled(cifra, st),
-    ])
-}
-
-/// «pagas el 41 % en impuestos (12 %) y cotizaciones (29 %)», de `sobre` (lo que cuestas, o lo que ganas en
-/// autónomo): el total, en naranja; los impuestos son el IRPF, y las cotizaciones, lo que falta hasta el total
-/// (así las dos partes suman lo que se ve, aunque cada una redondee).
-fn lo_que_pagas(irpf: f64, cotizaciones: f64, sobre: f64) -> Line<'static> {
-    if sobre.abs() <= DIF {
-        return Line::styled("pagas — en impuestos y cotizaciones", gris());
-    }
-    // + 0.0: sin «-0 %».
-    let pct = |x: f64| (x / sobre * 100.0).round() + 0.0;
-    let (total, impuestos) = (pct(irpf + cotizaciones), pct(irpf));
-    Line::from(vec![
-        Span::styled("pagas el ", gris()),
-        Span::styled(format!("{total} %"), negrita().fg(tema::AVISO)),
-        Span::styled(" en impuestos (", gris()),
-        Span::styled(format!("{impuestos} %"), negrita()),
-        Span::styled(") y cotizaciones (", gris()),
-        Span::styled(format!("{} %", total - impuestos + 0.0), negrita()),
-        Span::styled(")", gris()),
-    ])
-}
-
-/// Un escalón del reparto: el signo («−», «=») en su columna, la etiqueta, los puntos y la cifra acabando en `fin`.
-fn escalon(signo: &str, et: &str, x: f64, st: Style, fin: u16) -> Line<'static> {
-    guia(
-        Line::from(vec![
-            Span::styled(format!("{signo:<2}"), gris()),
-            Span::styled(et.to_string(), st),
-        ]),
-        eur(x),
-        st,
-        fin,
-    )
 }
 
 /// Lo que se calcula con los datos de la pestaña, en la comunidad elegida.

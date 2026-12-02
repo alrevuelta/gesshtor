@@ -68,7 +68,7 @@ pub fn pantalla(app: &mut App, w: u16, h: u16) -> String {
     for y in 0..h {
         let mut fila = String::new();
         for x in 0..w {
-            fila.push_str(b[(x, y)].symbol());
+            fila.push_str(&super::widgets::visible(b[(x, y)].symbol()));
         }
         s.push_str(fila.trim_end());
         s.push('\n');
@@ -83,7 +83,7 @@ pub fn colores(app: &mut App, w: u16, h: u16) -> String {
     t.draw(|f| app.dibujar(f)).unwrap();
     let b = t.backend().buffer();
     let filas: Vec<Vec<serde_json::Value>> = (0..h)
-        .map(|y| (0..w).map(|x| { let c = &b[(x, y)]; serde_json::json!([c.symbol(), format!("{:?}", c.fg), format!("{:?}", c.bg), c.modifier.bits()]) }).collect())
+        .map(|y| (0..w).map(|x| { let c = &b[(x, y)]; serde_json::json!([super::widgets::visible(c.symbol()), format!("{:?}", c.fg), format!("{:?}", c.bg), c.modifier.bits()]) }).collect())
         .collect();
     serde_json::to_string(&filas).unwrap()
 }

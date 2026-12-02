@@ -1,7 +1,7 @@
-//! Hacienda: lo que tienes presentado según la última consulta (con tu certificado), sus PDF y si la app ha podido
-//! leerlos, en una lista sin caja (la cabecera en gris, las fechas cortas y el estado con ✓ y su color) y, debajo,
-//! la elegida entera. Con Enter se ve la ficha de una declaración, con las casillas de su PDF. Aquí solo se mira.
-//! Solo desde `PRIMER_ANIO`.
+//! Hacienda: lo que tienes presentado según la última consulta (con tu certificado), en una lista sin caja: la
+//! cabecera en gris, las fechas cortas y el nombre de su PDF, que es un enlace a él (Cmd+clic o Ctrl+clic lo abre;
+//! `o`, también). Con Enter se ve la ficha de una declaración, con las casillas de su PDF. Aquí solo se mira. Solo
+//! desde `PRIMER_ANIO`.
 
 use crate::dominio::Datos;
 use crate::dominio::fmt;
@@ -9,8 +9,8 @@ use crate::hacienda::{self, consulta, Decl, Modelo};
 use crate::dominio::PRIMER_ANIO;
 use detalle::{Detalle, Memo};
 use crate::tui::texto::cuando;
-use crate::tui::widgets::{coincide, filas_partidas, linea_atajos, tema, Entrada};
-use crate::tui::{Ctx, Pantalla};
+use crate::tui::widgets::{self, coincide, linea_atajos, tema, Entrada};
+use crate::tui::{cortar, Ctx, Pantalla};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -144,6 +144,13 @@ struct Fila {
     corregida: bool,
     lectura: Lectura,
     texto: String,
+}
+
+impl Fila {
+    /// El nombre de su PDF, si es justo el suyo (de otro del mismo periodo, nada: «o» lo abre igual).
+    fn fichero(&self) -> Option<String> {
+        self.pdf.as_ref().filter(|_| self.exacto).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string())
+    }
 }
 
 /// Lo que dice la última consulta de ese año.
@@ -312,9 +319,8 @@ impl Declaraciones {
     /* ---------------- lista de declaraciones ---------------- */
 
     /// La lista, sin caja: arriba, de qué año (o de todos), cuántas y cuándo se consultó (y en AVISO lo que no se
-    /// pudo consultar) y, si se busca, la búsqueda; la tabla, con la cabecera en gris, las fechas cortas, dónde está
-    /// el PDF y cómo lo ha leído la app (✓ en BIEN, ✗ en MAL), y la elegida en el fondo suave de la sección; y abajo,
-    /// la elegida entera.
+    /// pudo consultar) y, si se busca, la búsqueda; la tabla, con la cabecera en gris, las fechas cortas y el nombre
+    /// de su PDF (con su enlace), la que corrigió una posterior en gris y la elegida en el fondo suave de la sección.
     fn dibujar_lista(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
         let gris = tema::apagado();
         let negrita = Style::new().add_modifier(Modifier::BOLD);
@@ -356,17 +362,8 @@ impl Declaraciones {
         avisos.truncate(2);
         self.sel = self.sel.min(vis.len().saturating_sub(1));
         let hay_filtro = self.buscando || !self.busca.valor.is_empty();
-        // Abajo, la elegida (con una fila de aire encima): sus líneas, partidas si no caben.
-        let elegida = self.elegida().map(lineas_elegida).unwrap_or_default();
-        let alto_detalle = if elegida.is_empty() { 0 } else { 1 + elegida.iter().map(|l| filas_partidas(&l.to_string(), area.width as usize)).sum::<u16>() };
-        let [a_arriba, a_busca, _, a_tabla, a_detalle] = Layout::vertical([
-            Constraint::Length(1 + avisos.len() as u16),
-            Constraint::Length(u16::from(hay_filtro)),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(alto_detalle),
-        ])
-        .areas(area);
+        let [a_arriba, a_busca, _, a_tabla] =
+            Layout::vertical([Constraint::Length(1 + avisos.len() as u16), Constraint::Length(u16::from(hay_filtro)), Constraint::Length(1), Constraint::Min(1)]).areas(area);
         let fila0 = Rect { height: a_arriba.height.min(1), ..a_arriba };
         let usado = Line::from(l0.clone()).width();
         f.render_widget(Paragraph::new(Line::from(l0)), fila0);
@@ -392,34 +389,30 @@ impl Declaraciones {
             return;
         }
 
-        // Columnas según el ancho: primero se quita el justificante (está abajo) y luego se acorta el nombre.
+        // Columnas según el ancho: el nombre del modelo, entero si cabe con el del PDF; si no, corto. Lo que no
+        // quepa del PDF, cortado con «…» (el enlace sigue llevando a él).
         const ESPACIO: u16 = 2;
         let w = a_tabla.width as usize;
+        let e = ESPACIO as usize;
         let largo = vis.iter().map(|&i| nombre_modelo(&self.filas[i].d.modelo, false).chars().count()).max().unwrap_or(0).max(6);
         let corto = vis.iter().map(|&i| nombre_modelo(&self.filas[i].d.modelo, true).chars().count()).max().unwrap_or(0).max(6);
         let fechas: Vec<String> = vis.iter().map(|&i| fecha_lista(&self.filas[i].d)).collect();
         let fecha_w = fechas.iter().map(|s| s.chars().count()).max().unwrap_or(0).max("presentada".len());
-        let anio_w = if self.todos { 4 + ESPACIO as usize } else { 0 };
-        // fijo = año + modelo + nombre + periodo + fecha + justificante + PDF, con sus espacios; el estado, al menos 12.
-        let e = ESPACIO as usize;
-        let fijo = |nombre: usize, just: bool| anio_w + 6 + e + nombre + e + 7 + e + fecha_w + e + if just { 13 + e } else { 0 } + 3 + e + 12;
-        let (nombre_w, con_just) = primera_que_cabe(
-            w,
-            &[(fijo(largo, true), (largo, true)), (fijo(largo, false), (largo, false)), (fijo(corto, false), (corto, false)), (0, (corto.min(8), false))],
-        );
+        let pdf_largo = vis.iter().filter_map(|&i| self.filas[i].fichero()).map(|n| n.chars().count()).max().unwrap_or(0).max(3);
+        let anio_w = if self.todos { 4 + e } else { 0 };
+        let fijo = |nombre: usize| anio_w + 6 + e + nombre + e + 7 + e + fecha_w + e;
+        let nombre_w = primera_que_cabe(w, &[(fijo(largo) + pdf_largo, largo), (fijo(corto) + pdf_largo, corto), (0, corto)]);
         let nombre_corto = nombre_w < largo;
-        let estado_w = w.saturating_sub(fijo(nombre_w, con_just) - 12);
+        let pdf_w = w.saturating_sub(fijo(nombre_w)).min(pdf_largo);
 
         let mut cab = Vec::new();
         if self.todos {
             cab.push(Cell::from("año"));
         }
-        cab.extend([Cell::from("modelo"), Cell::from("nombre"), Cell::from("periodo"), Cell::from("presentada")]);
-        if con_just {
-            cab.push(Cell::from("justificante"));
-        }
-        cab.extend([Cell::from("PDF"), Cell::from("estado")]);
+        cab.extend([Cell::from("modelo"), Cell::from("nombre"), Cell::from("periodo"), Cell::from("presentada"), Cell::from("PDF")]);
 
+        // El PDF de cada fila, como se ve (cortado si no cabe), para ponerle luego el enlace.
+        let mut pdfs: Vec<Option<(String, PathBuf)>> = Vec::new();
         let filas: Vec<Row> = vis
             .iter()
             .zip(fechas)
@@ -434,12 +427,12 @@ impl Declaraciones {
                 c.push(Cell::from(nombre_modelo(&d.modelo, nombre_corto)));
                 c.push(Cell::from(nombre_periodo(d)));
                 c.push(Cell::from(Span::styled(fecha, gris)));
-                if con_just {
-                    c.push(Cell::from(Span::styled(d.justificante.clone(), gris)));
-                }
-                c.push(Cell::from(simbolo_pdf(x)));
-                c.push(Cell::from(estado(x, estado_w)));
-                Row::new(c)
+                let pdf = x.fichero().zip(x.pdf.clone()).map(|(n, p)| (cortar(&n, pdf_w), p));
+                c.push(Cell::from(pdf.as_ref().map_or("—".to_string(), |(n, _)| n.clone())));
+                pdfs.push(pdf);
+                // La que corrigió una posterior (complementaria o sustitutiva), en gris: la que vale es la otra.
+                let fila = Row::new(c);
+                if x.corregida { fila.style(gris) } else { fila }
             })
             .collect();
 
@@ -447,19 +440,21 @@ impl Declaraciones {
         if self.todos {
             anchos.push(Constraint::Length(4));
         }
-        anchos.extend([Constraint::Length(6), Constraint::Length(nombre_w as u16), Constraint::Length(7), Constraint::Length(fecha_w as u16)]);
-        if con_just {
-            anchos.push(Constraint::Length(13));
-        }
-        anchos.extend([Constraint::Length(3), Constraint::Min(0)]);
+        anchos.extend([Constraint::Length(6), Constraint::Length(nombre_w as u16), Constraint::Length(7), Constraint::Length(fecha_w as u16), Constraint::Min(0)]);
 
         let tabla = Table::new(filas, anchos).header(Row::new(cab).style(tema::cabecera_tabla())).column_spacing(ESPACIO).row_highlight_style(tema::seleccion());
         self.estado.select(Some(self.sel));
         f.render_stateful_widget(tabla, a_tabla, &mut self.estado);
 
-        // Abajo, tras una fila de aire: la elegida, entera (partida si no cabe).
-        let a_elegida = Rect { y: a_detalle.y + 1, height: a_detalle.height.saturating_sub(1), ..a_detalle };
-        f.render_widget(Paragraph::new(elegida).wrap(Wrap { trim: false }), a_elegida);
+        // El nombre de cada PDF, enlazado a su fichero: Cmd+clic (Ctrl+clic) lo abre, como «o».
+        let x_pdf = a_tabla.x + fijo(nombre_w) as u16;
+        let desde = self.estado.offset();
+        for (k, pdf) in pdfs.iter().enumerate().skip(desde).take(a_tabla.height.saturating_sub(1) as usize) {
+            if let Some((n, p)) = pdf {
+                let fila = Rect { x: x_pdf, y: a_tabla.y + 1 + (k - desde) as u16, width: n.chars().count() as u16, height: 1 }.intersection(a_tabla);
+                widgets::enlace(f.buffer_mut(), fila, &widgets::url_de_fichero(p));
+            }
+        }
     }
 
     /// Qué decir cuando no hay nada que enseñar.
@@ -492,56 +487,6 @@ impl Declaraciones {
     }
 }
 
-/// La elegida, entera: qué es, cuándo se presentó (con la hora), su justificante y su CSV (y si corrige otra), su
-/// PDF y cómo lo ha leído la app (y, si no se puede, por qué).
-fn lineas_elegida(x: &Fila) -> Vec<Line<'static>> {
-    let d = &x.d;
-    let mut l1 = vec![
-        Span::styled(format!("{} {}", codigo(&d.modelo), nombre_modelo(&d.modelo, false)), Style::new().add_modifier(Modifier::BOLD)),
-        Span::styled(
-            format!(
-                " · {} · presentada {}",
-                if es_censal(&d.modelo) { d.ejercicio.to_string() } else { format!("{} {}", nombre_periodo(d), d.ejercicio) },
-                cuando(&d.fecha)
-            ),
-            tema::apagado(),
-        ),
-    ];
-    if x.corregida {
-        l1.push(Span::styled(" · hay otra posterior", tema::apagado()));
-    }
-    let mut l2 = vec![Span::styled(format!("justificante {}", d.justificante), tema::apagado())];
-    if !d.csv.is_empty() {
-        l2.push(Span::styled(format!(" · CSV {}", d.csv), tema::apagado()));
-    }
-    if !d.anterior.is_empty() {
-        l2.push(Span::styled(format!(" · complementaria o sustitutiva de la {}", d.anterior), Style::new().fg(tema::acento())));
-    }
-    let nombre = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let mut l3 = match (&x.pdf, x.exacto) {
-        (Some(p), true) => vec![Span::styled("● ", Style::new().fg(tema::BIEN)), Span::styled(format!("PDF guardado: {}", nombre(p)), tema::apagado())],
-        (Some(p), false) => vec![
-            Span::styled("○ ", Style::new().fg(tema::AVISO)),
-            Span::styled(format!("Hay un PDF de ese periodo ({}), puede que de otra versión", nombre(p)), tema::apagado()),
-        ],
-        (None, _) => vec![Span::styled("— Sin PDF: se descarga al traer lo último con tu certificado.", tema::apagado())],
-    };
-    let mut l4 = None;
-    match &x.lectura {
-        Lectura::Leida => l3.push(Span::styled(" · leída ✓", Style::new().fg(tema::BIEN))),
-        Lectura::Fallo(m) => {
-            l3.push(Span::styled(" · no se lee ✗", Style::new().fg(tema::MAL)));
-            l4 = Some(Line::styled(format!("No se puede leer: {m}"), Style::new().fg(tema::MAL)));
-        }
-        Lectura::Pendiente(true) => l3.push(Span::styled(" · leyéndola…", tema::apagado())),
-        Lectura::Pendiente(false) => l3.push(Span::styled(" · sin leer", tema::apagado())),
-        Lectura::NoLee | Lectura::SinPdf => {}
-    }
-    let mut v = vec![Line::from(l1), Line::from(l2), Line::from(l3)];
-    v.extend(l4);
-    v
-}
-
 /// Cuándo se presentó, en corto: «14 oct» si es del año de la declaración; si no, con el año: «28 ene 2027». (La
 /// hora, en la elegida.)
 fn fecha_lista(d: &Decl) -> String {
@@ -551,43 +496,6 @@ fn fecha_lista(d: &Decl) -> String {
         Some((dm, _)) if fmt::anio_de(dia) == d.ejercicio => dm.to_string(),
         _ => c,
     }
-}
-
-/// Dónde está el PDF: ● el suyo (en BIEN), ○ otro del mismo periodo (en AVISO), — ninguno.
-fn simbolo_pdf(x: &Fila) -> Span<'static> {
-    match (&x.pdf, x.exacto) {
-        (Some(_), true) => Span::styled(" ●", Style::new().fg(tema::BIEN)),
-        (Some(_), false) => Span::styled(" ○", Style::new().fg(tema::AVISO)),
-        (None, _) => Span::styled(" —", tema::apagado()),
-    }
-}
-
-/// El estado de una declaración en `w` columnas: cómo ha leído la app su PDF («✓ leída» en BIEN, «✗ no se lee» en
-/// MAL, «sin leer» en gris) y, si la hay, su nota: si corrige otra (en el color de la sección) o si la corrigió una
-/// posterior; la nota, tan larga como quepa.
-fn estado(x: &Fila, w: usize) -> Line<'static> {
-    let gris = tema::apagado();
-    let mut v = match x.lectura {
-        Lectura::Leida => vec![Span::styled("✓ leída", Style::new().fg(tema::BIEN))],
-        Lectura::Fallo(..) => vec![Span::styled("✗ no se lee", Style::new().fg(tema::MAL))],
-        Lectura::Pendiente(true) => vec![Span::styled("leyéndola…", gris)],
-        Lectura::Pendiente(false) => vec![Span::styled("sin leer", gris)],
-        Lectura::NoLee | Lectura::SinPdf => vec![],
-    };
-    let d = &x.d;
-    let (notas, st) = if !d.anterior.is_empty() {
-        (vec![format!("corrige la {}", d.anterior), "corrige la anterior".into(), "corrige otra".into(), "corrige".into()], Style::new().fg(tema::acento()))
-    } else if x.corregida {
-        (vec!["corregida después".to_string(), "corregida".into()], gris)
-    } else {
-        (vec![], gris)
-    };
-    let sep = if v.is_empty() { "" } else { " · " };
-    let libre = w.saturating_sub(Line::from(v.clone()).width() + sep.chars().count());
-    if let Some(nota) = notas.iter().find(|t| t.chars().count() <= libre).or(notas.last()) {
-        v.push(Span::styled(format!("{sep}{nota}"), st));
-    }
-    Line::from(v)
 }
 
 impl Pantalla for Declaraciones {
@@ -716,15 +624,14 @@ impl Pantalla for Declaraciones {
 mod tests {
     use crate::dominio::hacienda::{Consulta, Decl, Modelo};
     use crate::tui::prueba::{app, ir, pantalla, teclas};
+    use crate::tui::widgets::{self, tema};
 
     fn decl(m: &str, y: i32, p: &str, fecha: &str, n: u32, anterior: &str) -> Decl {
         Decl { modelo: m.into(), ejercicio: y, periodo: p.into(), csv: format!("CSV{n}"), justificante: format!("{m}{n:010}"), fecha: fecha.into(), anterior: anterior.into() }
     }
 
-    /// La lista, sin caja: el año y cuántas arriba, la cabecera en minúscula, las fechas cortas (con el año solo si
-    /// no es el de la declaración), si corrige otra o la corrigieron y, abajo, la elegida entera (con la hora).
-    #[test]
-    fn la_lista_sin_caja() {
+    /// Las tres de la prueba (la Renta, con su complementaria, y un 303) y, en una carpeta temporal, el PDF del 303.
+    fn con_tres() -> (crate::tui::App, std::path::PathBuf) {
         let mut a = app();
         let renta = |fecha: &str, n: u32, anterior: &str| decl("100", 2025, "0A", fecha, n, anterior);
         let modelos = [
@@ -733,20 +640,84 @@ mod tests {
         ];
         a.ctx.datos.hacienda.insert(2025, Consulta { fecha: "2026-06-01T10:00:00".into(), modelos: modelos.into_iter().collect(), ..Default::default() });
         a.ctx.anio = 2025;
+        let dir = std::env::temp_dir().join(format!("gesshtor-decl {}", crate::dominio::uid()));
+        std::fs::create_dir_all(dir.join("justificantes")).unwrap();
+        std::fs::write(dir.join("justificantes").join(crate::hacienda::lectura::nombre_pdf(2025, "3T", "303", "CSV3")), b"%PDF inventado").unwrap();
+        a.ctx.dir = dir.clone();
         ir(&mut a, "Declaraciones");
+        (a, dir)
+    }
+
+    /// La lista, sin caja: el año y cuántas arriba, la cabecera en minúscula, las fechas cortas (con el año solo si
+    /// no es el de la declaración) y el nombre de su PDF (o «—»). Ni la columna del estado ni nada debajo: la que
+    /// corrigió una posterior, en gris.
+    #[test]
+    fn la_lista_sin_caja() {
+        let (mut a, dir) = con_tres();
         let p = pantalla(&mut a, 120, 36);
+        if std::env::var("VER").is_ok() {
+            println!("{p}{}", pantalla(&mut a, 80, 24));
+        }
+        // Con sus colores, para pasarla a imagen (ver `prueba::captura`).
+        if let Ok(salida) = std::env::var("SALIDA") {
+            std::fs::write(salida, crate::tui::prueba::colores(&mut a, 110, 20)).unwrap();
+        }
         assert!(p.contains("2025 · 3 declaraciones · consultado con Hacienda el 1 jun 2026 a las 10:00"), "{p}");
-        assert!(p.contains("modelo  nombre") && p.contains("presentada") && p.contains("estado"), "{p}");
+        assert!(p.contains("modelo  nombre") && p.contains("presentada") && p.contains("PDF") && !p.contains("estado"), "{p}");
         assert!(p.contains("2 may 2026") && p.contains("15 oct ") && !p.contains("15 oct 2025"), "fechas cortas:\n{p}");
-        assert!(p.contains("corregida después") && p.contains("corrige la 1000000000001"), "{p}");
-        assert!(p.contains("100 Renta · Anual 2025 · presentada el 2 may 2026 a las 20:30 · hay otra posterior"), "la elegida, entera:\n{p}");
+        let fila = |t: &str| p.lines().find(|l| l.contains(t)).unwrap_or_default().to_string();
+        assert!(fila("15 oct").contains("2025_3T_303_CSV3.pdf") && fila("2 may 2026").contains('—'), "{p}");
+        assert!(!p.contains("justificante") && !p.contains("CSV1") && !p.contains("leída") && !p.contains("presentada el"), "nada debajo:\n{p}");
         assert!(!p.contains('┌') && !p.contains('│'), "sin caja:\n{p}");
-        // A 80×24 también caben las columnas que importan.
+        // La corregida, en gris (la de la complementaria, no). Con la elegida en otra fila: su fondo manda.
+        teclas(&mut a, "<end>");
+        let b = buffer(&mut a, 120, 36);
+        let y = |t: &str| (0..36).find(|&y| (0..120).map(|x| widgets::visible(b[(x, y)].symbol())).collect::<String>().contains(t)).unwrap();
+        let gris = |y: u16| b[(crate::tui::CONTENIDO + 10, y)].fg == tema::apagado().fg.unwrap();
+        assert!(gris(y("2 may 2026")) && !gris(y("20 may 2026")), "{:?} {:?}", b[(crate::tui::CONTENIDO + 10, y("2 may 2026"))], b[(crate::tui::CONTENIDO + 10, y("20 may 2026"))]);
+        teclas(&mut a, "<home>");
+        // A 80×24 también cabe, con el nombre corto.
         let p = pantalla(&mut a, 80, 24);
-        assert!(p.contains("Renta") && p.contains("estado") && p.contains("corrige"), "{p}");
+        assert!(p.contains("Renta") && p.contains("2025_3T_303_CSV3.pdf"), "{p}");
         // Y con «t», todos los años.
         teclas(&mut a, "t");
         let p = pantalla(&mut a, 120, 36);
         assert!(p.contains("todos los años · consultados con Hacienda: 2025–2025 · 3 declaraciones") && p.contains("año   modelo"), "{p}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// El nombre del PDF lleva un enlace a su fichero (la ruta entera, con el espacio en %20): cada celda, con su
+    /// principio y su final, también en lo que se vuelve a mandar al terminal al moverse por la lista.
+    #[test]
+    fn el_pdf_es_un_enlace() {
+        let (mut a, dir) = con_tres();
+        let b = buffer(&mut a, 120, 36);
+        let url = widgets::url_de_fichero(&dir.join("justificantes").join("2025_3T_303_CSV3.pdf"));
+        assert!(url.starts_with("file:///") && url.contains("gesshtor-decl%20") && url.ends_with("/justificantes/2025_3T_303_CSV3.pdf"), "{url}");
+        // Lo enlazado dice justo el nombre del PDF (a 120, a 80 y con la columna del año delante).
+        let enlazado = |b: &ratatui::buffer::Buffer| {
+            let con: Vec<&str> = b.content().iter().map(|c| c.symbol()).filter(|s| s.contains("\x1b]8;")).collect();
+            assert!(con.iter().all(|s| s.contains(&url) && s.ends_with("\x1b]8;;\x1b\\")));
+            con.iter().map(|s| widgets::visible(s)).collect::<String>()
+        };
+        assert_eq!(enlazado(&b), "2025_3T_303_CSV3.pdf");
+        assert_eq!(enlazado(&buffer(&mut a, 80, 24)), "2025_3T_303_CSV3.pdf");
+        teclas(&mut a, "t");
+        assert_eq!(enlazado(&buffer(&mut a, 120, 36)), "2025_3T_303_CSV3.pdf");
+        teclas(&mut a, "t");
+        // Lo que se manda al bajar por la lista: cada celda con enlace, entera.
+        teclas(&mut a, "<down>");
+        let b2 = buffer(&mut a, 120, 36);
+        for (_, _, c) in b.diff(&b2) {
+            let s = c.symbol();
+            assert!(!s.contains("\x1b]8;id") || s.ends_with("\x1b]8;;\x1b\\"), "{s:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn buffer(a: &mut crate::tui::App, w: u16, h: u16) -> ratatui::buffer::Buffer {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        t.draw(|f| a.dibujar(f)).unwrap();
+        t.backend().buffer().clone()
     }
 }

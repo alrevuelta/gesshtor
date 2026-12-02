@@ -1,16 +1,19 @@
-//! «Inicio»: cómo va el año hasta hoy y qué eres ahora (por cuenta ajena, por tu cuenta o las dos cosas). Lo que te
-//! queda va en una banda, con lo generado encima y debajo a dónde fue lo demás (Seguridad Social, IRPF y gastos),
-//! con su barra fina. Al lado, el próximo plazo (en su cajita) y lo último presentado. Debajo, de más a menos
-//! importante: lo que no se ha podido traer, tu alta, actividad y cuota de autónomo, tu última nómina y tu
-//! certificado (y cuándo caduca, con lo traído la última vez), que va antes si caduca pronto. Abajo del todo, la
-//! carpeta de tus datos y la versión de la app (con su commit). Sin cajas: se separa con aire. Si no cabe todo, se
-//! quita el aire y, si ni así, lo menos importante.
-use crate::dominio::fmt::{self, eur, fecha_corta, nombre_mes, DIF};
+//! «Inicio», en una columna y con poco color. Arriba, si los hay, lo que no se ha podido traer y tu certificado si
+//! caduca pronto. Luego, lo que hay por presentar y lo presentado, igual que en Autónomo › Modelos (es el mismo
+//! componente: Enter despliega sus casillas, `d` abre el trimestre entero en Modelos y `o` su PDF). Debajo, cómo va
+//! tu año hasta hoy, en escalones como en Utilidades (lo que entró, − a dónde fue, = lo que te queda, sobre su fondo),
+//! lo que conviene apartar para tu IRPF por lo que llevas ganado y cuánto pagas en impuestos y cotizaciones. Y, en
+//! gris, unas líneas de ti: tu certificado, tu alta de autónomo con su actividad y tu empresa. Abajo del todo, la
+//! carpeta de tus datos y la versión de la app (con su commit). Si no cabe todo, la lista de los modelos se desplaza
+//! y se quita lo menos importante: lo de ti, cuánto pagas y, si ni así, la cuenta del año.
+use crate::dominio::fmt::{self, eur, fecha_corta, DIF};
 use crate::informe::inicio::{inicio, Inicio as Datos};
-use crate::informe::reparto::{reparto, Reparto};
-use crate::tui::texto::{cuando, envolver, frase, partir, ruta_corta};
-use crate::tui::widgets::{banda, barra, cajita_plazo, guia, muestra, tema, titulo_bloque, ALTO_BANDA, CAJITA_PLAZO};
-use crate::tui::{Ctx, Pantalla};
+use crate::informe::prevision::{apartar, Apartar};
+use crate::informe::reparto::{reparto, Reparto, ACTIVIDAD, AHORRO, OTRAS, SUELDO};
+use crate::tui::impuestos_ahora::{Accion, Ahora};
+use crate::tui::texto::{envolver, ruta_corta};
+use crate::tui::widgets::{en_banda, escalon, guia, lo_que_pagas, tema, titulo_bloque};
+use crate::tui::{cortar, Ctx, Pantalla};
 use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -20,10 +23,26 @@ use ratatui::Frame;
 
 #[derive(Default)]
 pub struct Inicio {
-    clave: Option<(u64, bool, Option<String>)>,
+    clave: Option<(u64, bool)>,
     i: Datos,
     /// El año en curso hasta hoy: lo generado, los impuestos y cotizaciones y lo que te queda.
     anio: Option<Reparto>,
+    /// Lo que conviene apartar para el IRPF del año, por lo que llevas ganado.
+    apartar: Option<Apartar>,
+    /// El epígrafe del IAE de tu actividad, de tu última Renta con actividad.
+    iae: String,
+    /// Lo que hay por presentar y lo presentado del año en curso: lo mismo que en Autónomo › Modelos.
+    modelos: Ahora,
+}
+
+/// Hasta dónde llegan las cifras, como en Utilidades: más lejos, quedan lejos de lo que son.
+const FIN: u16 = 56;
+
+/// Las filas que se le dejan como poco a la lista de los modelos (si tiene más).
+const MIN_MODELOS: u16 = 6;
+
+fn negrita() -> Style {
+    Style::new().add_modifier(Modifier::BOLD)
 }
 
 /// «hace 3 años y 7 meses», «dentro de 40 días»…
@@ -60,484 +79,213 @@ fn borde(ruta: &str, version: &str, ancho: usize) -> (String, Option<String>) {
     (format!("Tus datos: …{cola}"), version)
 }
 
-/// Lo más ancho de cada columna.
-const COLUMNA: u16 = 46;
+/* ================= la cuenta del año ================= */
 
-fn negrita() -> Style {
-    Style::new().add_modifier(Modifier::BOLD)
-}
-
-/// «2026-10-14» → «14 oct» si es de `anio`; si no, con el año: «28 ene 2027».
-fn dia_corto(fecha: &str, anio: i32) -> String {
-    let c = fecha_corta(fecha);
-    match c.rsplit_once(' ') {
-        Some((dm, _)) if fmt::anio_de(fecha) == anio => dm.to_string(),
-        _ => c,
-    }
-}
-
-/// «130», «130 y 303», «130, 303 y 390».
-fn y_lista(v: &[String]) -> String {
-    match v.split_last() {
-        Some((u, resto)) if !resto.is_empty() => format!("{} y {u}", resto.join(", ")),
-        Some((u, _)) => u.clone(),
-        None => String::new(),
-    }
-}
-
-/// Una fila de un bloque de texto: un texto en trozos, cada uno con su estilo (se parte si no cabe), o un dato con
-/// puntos guía («tu cuota de octubre ······ 294,00 €»).
-enum Renglon {
-    Texto(Vec<(String, Style)>),
-    /// Como `Texto`, pero en una sola fila: si no cabe, se corta con «…».
-    Corto(Vec<(String, Style)>),
-    Dato(String, String),
-}
-
-fn texto(t: impl Into<String>, st: Style) -> Renglon {
-    Renglon::Texto(vec![(t.into(), st)])
-}
-
-/// Los trozos en una fila de `w` columnas (separados por un espacio, como `envolver`); lo que no cabe, fuera, con «…».
-fn una_fila(t: &[(String, Style)], w: usize) -> Line<'static> {
-    let mut v = Vec::new();
-    let mut libre = w;
-    for (k, (txt, st)) in t.iter().enumerate() {
-        let txt = if k > 0 { format!(" {txt}") } else { txt.clone() };
-        let n = txt.chars().count();
-        if n <= libre {
-            libre -= n;
-            v.push(Span::styled(txt, *st));
-        } else {
-            let corto: String = txt.chars().take(libre.saturating_sub(1)).collect();
-            v.push(Span::styled(format!("{}…", corto.trim_end()), *st));
-            break;
-        }
-    }
-    Line::from(v)
-}
-
-/// Un bloque de texto: su título (en gris y en minúscula) y sus filas.
-struct Bloque {
-    titulo: &'static str,
-    filas: Vec<Renglon>,
-    /// Corre prisa (lo que no se ha podido traer, un certificado que caduca): antes que nada, se tiene que ver entero.
-    urge: bool,
-}
-
-impl Bloque {
-    /// Sus líneas en `w` columnas, fila a fila (la primera, el título): lo largo, partido; los datos, con la cifra
-    /// acabando en `w` (si no caben en una fila, con la etiqueta partida).
-    fn filas(&self, w: u16) -> Vec<Vec<Line<'static>>> {
-        let ancho = w as usize;
-        let mut v = vec![vec![titulo_bloque(self.titulo)]];
-        for r in &self.filas {
-            v.push(match r {
-                Renglon::Texto(t) => envolver(t, ancho, 0),
-                Renglon::Corto(t) => vec![una_fila(t, ancho)],
-                Renglon::Dato(e, c) if e.chars().count() + c.chars().count() + 3 <= ancho => vec![guia(e.clone(), c.clone(), Style::new(), w)],
-                Renglon::Dato(e, c) => {
-                    // La etiqueta, partida para que la cifra quepa en su última línea.
-                    let mut v: Vec<Line<'static>> = partir(e, ancho.saturating_sub(c.chars().count() + 3)).into_iter().map(Line::from).collect();
-                    let ultima = v.pop().unwrap_or_default();
-                    v.push(guia(ultima, c.clone(), Style::new(), w));
-                    v
-                }
-            });
-        }
-        v
-    }
-
-    /// Las líneas que caben en `alto` filas: las filas enteras, de la primera en adelante, mientras quepan (y al
-    /// menos el título y una). Vacío si no cabe ni eso.
-    fn lineas(&self, w: u16, alto: u16) -> Vec<Line<'static>> {
-        let mut v = Vec::new();
-        for fila in self.filas(w) {
-            if v.len() + fila.len() > alto as usize {
-                break;
-            }
-            v.extend(fila);
-        }
-        if v.len() < 2 { Vec::new() } else { v }
-    }
-
-    fn alto(&self, w: u16) -> u16 {
-        self.filas(w).iter().map(|f| f.len() as u16).sum()
-    }
-}
-
-/// Lo último presentado en Hacienda: «✓ 130 y 303 del 3T 2026 · 14 oct».
-fn bloque_ultimo(i: &Datos) -> Option<Bloque> {
-    let (modelos, periodo, anio, fecha) = i.ultimo_presentado.as_ref()?;
-    let mut t = vec![("✓".to_string(), negrita().fg(tema::BIEN)), (format!("{} del {periodo} {anio}", y_lista(modelos)), Style::new())];
-    if !fecha.is_empty() {
-        t.push((format!("· {}", dia_corto(fecha, *anio)), tema::apagado()));
-    }
-    Some(Bloque { titulo: "lo último", filas: vec![Renglon::Texto(t)], urge: false })
-}
-
-/// Tu alta y tu baja, tu actividad en la Seguridad Social, tu cuota y tu base de cotización (y la próxima).
-fn bloque_autonomo(a: &crate::informe::inicio::Autonomo) -> Bloque {
-    let gris = tema::apagado();
-    let mut v = Vec::new();
-    if !a.alta.is_empty() {
-        let mut t = vec![(format!("De alta desde el {}", fecha_corta(&a.alta)), Style::new())];
-        if !a.baja.is_empty() {
-            t.push((format!(", de baja desde el {}", fecha_corta(&a.baja)), Style::new()));
-        }
-        let mutua = a.mutua.entidad.trim();
-        if !mutua.is_empty() {
-            t.push((format!("· mutua {mutua}"), gris));
-        }
-        v.push(Renglon::Texto(t));
-    }
-    if let Some((cuota, mes)) = &a.cuota {
-        v.push(Renglon::Dato(format!("tu cuota de {mes}"), eur(*cuota)));
-    }
-    if let Some(b) = a.cotizacion.base {
-        v.push(Renglon::Dato("base de cotización".into(), eur(b)));
-    }
-    if let Some(r) = a.cotizacion.rendimientos_previstos {
-        v.push(Renglon::Dato("rendimientos previstos".into(), eur(r)));
-    }
-    if let Some(b) = a.cotizacion.base_proxima {
-        let desde = &a.cotizacion.base_proxima_desde;
-        let e = if desde.is_empty() { "tu base pasa a".to_string() } else { format!("desde el {}, tu base", fecha_corta(desde)) };
-        v.push(Renglon::Dato(e, eur(b)));
-    }
-    // Lo que figura como tu actividad, al final: si no cabe todo, es lo que menos falta hace.
-    for act in &a.actividades {
-        let mut t = vec![(act.tipo.trim().to_string(), Style::new())];
-        let desde = act.inicio.trim();
-        if !desde.is_empty() {
-            t.push((format!("· desde el {}", fecha_corta(desde)), gris));
-        }
-        v.push(Renglon::Texto(t));
-        let cnae = [act.cnae.trim().to_string(), frase(&act.cnae_texto)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-        if !cnae.is_empty() {
-            v.push(texto(cnae, gris));
-        }
-    }
-    Bloque { titulo: "autónomo", filas: v, urge: false }
-}
-
-/// Tu última nómina según la Seguridad Social y hasta cuándo se ha consultado.
-fn bloque_empleo(n: &crate::informe::inicio::UltimaNomina) -> Bloque {
-    let donde = if n.empresas.is_empty() { String::new() } else { format!(", en {}", n.empresas.join(" y ")) };
-    let hasta = if n.consultado_hasta.as_str() > n.mes.as_str() {
-        format!("La Seguridad Social está consultada hasta {}.", nombre_mes(&n.consultado_hasta))
-    } else {
-        format!("Según la Seguridad Social, consultada hasta {}.", nombre_mes(&n.consultado_hasta))
-    };
-    let filas = vec![texto(format!("Tu última nómina: {}{donde}.", nombre_mes(&n.mes)), Style::new()), texto(hasta, tema::apagado())];
-    Bloque { titulo: "empleo", filas, urge: false }
-}
-
-/// Tu certificado: de quién es, cuándo caduca, lo traído con él la última vez (o por dónde va) y quién lo emitió. Y si
-/// corre prisa: si caduca en menos de 60 días (o ya caducó).
-fn bloque_certificado(c: &crate::red::certificado::Certificado, ctx: &Ctx) -> (Bloque, bool) {
-    let gris = tema::apagado();
-    let dias = c.dias_para_caducar();
-    let st = if dias < 0 {
-        negrita().fg(tema::MAL)
-    } else if dias < 60 {
-        negrita().fg(tema::AVISO)
-    } else {
-        Style::new()
-    };
-    let verbo = if dias < 0 { "Caducó" } else { "Caduca" };
-    let mut caduca = vec![(format!("{verbo} el {} ({})", fecha_corta(&c.caduca), plazo_en_dias(dias)), st)];
-    if (0..60).contains(&dias) {
-        caduca.push(("· renuévalo en la web de la FNMT".into(), st));
-    }
-    // De quién es y cuándo caduca; si corre prisa, primero cuándo caduca.
-    let quien = texto(format!("{} · {}", c.nombre_completo(), c.nif), Style::new());
-    let prisa = dias < 60;
-    let mut v = if prisa { vec![Renglon::Texto(caduca), quien] } else { vec![quien, Renglon::Texto(caduca)] };
-    v.push(match (&ctx.sincronizando, &ctx.sincronizado) {
-        (Some(p), _) => texto(format!("Trayendo lo último… {p}"), Style::new().fg(tema::acento())),
-        (None, Some((c, res, _))) => texto(format!("Traído {}: {res}.", cuando(c)), Style::new().fg(tema::BIEN)),
-        (None, None) => texto("S: traer lo último de Hacienda y la Seguridad Social.", gris),
-    });
-    // Quién lo emitió, al final: si no cabe todo, es lo que menos falta hace.
-    if !c.emisor.is_empty() {
-        v.push(texto(format!("Emitido por {}", c.emisor), gris));
-    }
-    (Bloque { titulo: "tu certificado", filas: v, urge: prisa }, prisa)
-}
-
-/// Lo que no se ha podido traer la última vez (hasta 4 cosas), en MAL. Con poco sitio (`cortos`), cada una en una
-/// fila, cortada si no cabe (lo de Hacienda y la Seguridad Social, entero, también está con «!», en los fallos).
-fn bloque_errores(ctx: &Ctx, cortos: bool) -> Option<Bloque> {
-    let (_, _, errores) = ctx.sincronizado.as_ref().filter(|_| ctx.sincronizando.is_none())?;
-    let fila = |e: &String| {
-        let t = vec![("✗".into(), negrita().fg(tema::MAL)), (e.clone(), Style::new().fg(tema::MAL))];
-        if cortos { Renglon::Corto(t) } else { Renglon::Texto(t) }
-    };
-    let filas = errores.iter().take(4).map(fila).collect::<Vec<_>>();
-    (!filas.is_empty()).then_some(Bloque { titulo: "no se ha podido traer", filas, urge: true })
-}
-
-/// Los bloques de debajo, de más a menos importante: lo que no se ha podido traer; tu certificado si caduca pronto;
-/// lo de autónomo y tu nómina (lo de ahora primero: si solo trabajas por cuenta ajena, la nómina); y tu certificado
-/// si no corre prisa.
-fn bloques(i: &Datos, ctx: &Ctx, cortos: bool) -> Vec<Bloque> {
-    let cert = ctx.certificado.as_deref().map(|c| bloque_certificado(c, ctx));
-    let (urge, cert) = match cert {
-        Some((b, true)) => (Some(b), None),
-        Some((b, false)) => (None, Some(b)),
-        None => (None, None),
-    };
-    let mut trabajo: Vec<Bloque> = i.autonomo.as_ref().map(bloque_autonomo).into_iter().chain(i.empleo.as_ref().map(bloque_empleo)).collect();
-    if i.empleo_ahora && !i.autonomo_ahora {
-        trabajo.reverse();
-    }
-    bloque_errores(ctx, cortos).into_iter().chain(urge).chain(trabajo).chain(cert).collect()
-}
-
-/// Una fila de cómo va el año: una línea o la banda de lo que te queda (tres filas, con su fondo).
-enum FilaAnio {
+/// Una fila de Inicio: una línea o la de lo que te queda, sobre su fondo.
+enum Fila {
     Linea(Line<'static>),
     Banda(Line<'static>, Color),
 }
 
-/// Cómo va el año en `w` columnas: lo generado, la barra fina, lo que te queda (en su banda), a dónde fue lo demás
-/// (cada uno con la muestra de su tramo) y, si hay, el IVA, que no cuenta. Las cifras acaban en `w`. `holgado`:
-/// con aire entre las partes.
-fn filas_anio(r: &Reparto, w: u16, holgado: bool) -> Vec<FilaAnio> {
+/// Un escalón de la cuenta del año: el signo («», «+», «−», «=»), qué es y la cifra.
+type Escalon = (&'static str, String, f64);
+
+/// La cuenta del año, como en Utilidades: lo que entró de cada sitio (sin el IVA, que es de Hacienda), los gastos
+/// del negocio, la Seguridad Social y el IRPF, y lo que te queda. Lo de tu empresa por ti: si solo hay sueldo, como
+/// en Utilidades (lo que le cuestas, − lo que paga ella = tu sueldo bruto); si hay más, ya fuera del sueldo bruto.
+/// La primera fila, más las «+» y menos las «−», da lo que te queda (la última).
+fn cuenta(r: &Reparto) -> Vec<Escalon> {
     let t = &r.total;
-    let mut v = Vec::new();
-    let aire = |v: &mut Vec<FilaAnio>| {
-        if holgado {
-            v.push(FilaAnio::Linea(Line::default()));
-        }
+    let fuente = |n: &str| r.fuentes.iter().find(|f| f.nombre == n);
+    let empresa = r.sueldo.map_or(0.0, |s| s.1);
+    let solo = |n: &str| r.fuentes.len() == 1 && fuente(n).is_some();
+    let mut v: Vec<Escalon> = Vec::new();
+    let entra = |et: &str, x: f64, v: &mut Vec<Escalon>| {
+        let signo = if v.is_empty() { "" } else { "+" };
+        v.push((signo, et.to_string(), x));
     };
-    v.push(FilaAnio::Linea(guia(Span::styled("generaste en el año", tema::apagado()), eur(fmt::r2(t.generado - t.iva)), Style::new(), w)));
-    v.push(FilaAnio::Linea(barra(&[(t.queda, tema::BIEN), (t.seguridad_social, tema::AZUL), (t.irpf, tema::AVISO), (t.gastos, tema::MARCO)], w)));
-    aire(&mut v);
-    // Si te queda menos que nada, en MAL, sobre un fondo suave como los SUAVE_* de la paleta (en torno al 13 %).
-    let (c, fondo) = if t.queda < -DIF { (tema::MAL, tema::mezcla(tema::MAL, tema::FONDO, 0.13)) } else { (tema::BIEN, tema::SUAVE_BIEN) };
-    let queda = Line::from(vec![muestra(c), Span::styled("te queda", negrita().fg(c))]);
-    v.push(FilaAnio::Banda(guia(queda, eur(t.queda), Style::new().fg(c), w), fondo));
-    aire(&mut v);
-    let irpf = if r.con_renta { "IRPF" } else { "IRPF adelantado" };
-    let mut partes = vec![(tema::AZUL, "Seguridad Social", t.seguridad_social), (tema::AVISO, irpf, t.irpf)];
+    for f in &r.fuentes {
+        let x = fmt::r2(f.generado - f.iva);
+        match f.nombre {
+            SUELDO if solo(SUELDO) && empresa.abs() > DIF => {
+                v.push(("", "coste para tu empresa".into(), x));
+                v.push(("−", "Seguridad Social pagada por la empresa".into(), empresa));
+                v.push(("=", "tu sueldo bruto".into(), fmt::r2(x - empresa)));
+            }
+            SUELDO => entra("tu sueldo bruto", fmt::r2(x - empresa), &mut v),
+            ACTIVIDAD => entra("lo que has facturado", x, &mut v),
+            OTRAS => entra("alquileres y otras", x, &mut v),
+            AHORRO => entra("intereses, dividendos y ventas", x, &mut v),
+            otra => entra(otra, x, &mut v),
+        }
+    }
     if t.gastos.abs() > DIF {
-        partes.push((tema::MARCO, "gastos del negocio", t.gastos));
-    }
-    for (c, e, x) in partes {
-        v.push(FilaAnio::Linea(guia(Line::from(vec![muestra(c), Span::raw(e)]), eur(x), Style::new(), w)));
-    }
-    if t.iva > DIF {
-        aire(&mut v);
-        let nota = format!("el IVA que pasa por tus manos ({}) no cuenta: es de Hacienda.", eur(t.iva));
-        v.extend(envolver(&[(nota, tema::apagado())], w as usize, 0).into_iter().map(FilaAnio::Linea));
-    }
-    v
-}
-
-fn alto_anio(v: &[FilaAnio]) -> u16 {
-    v.iter().map(|x| if matches!(x, FilaAnio::Banda(..)) { ALTO_BANDA } else { 1 }).sum()
-}
-
-/// Pinta cómo va el año desde arriba de `area`. La banda sobresale 2 columnas por la derecha (si hay sitio), para que
-/// la cifra no quede pegada al borde de su fondo.
-fn pintar_anio(f: &mut Frame, area: Rect, filas: Vec<FilaAnio>, limite: Rect) {
-    let mut y = area.y;
-    for x in filas {
-        match x {
-            FilaAnio::Linea(l) => {
-                f.render_widget(Paragraph::new(l), Rect { y, height: 1, ..area }.intersection(limite));
-                y += 1;
-            }
-            FilaAnio::Banda(l, fondo) => {
-                let r = Rect { y, height: ALTO_BANDA, width: area.width + 2, ..area }.intersection(limite);
-                if r.height == ALTO_BANDA {
-                    banda(f, r, fondo, l);
-                } else {
-                    // Sin sitio para el aire: solo la cifra, en la fila que quede.
-                    f.render_widget(Paragraph::new(l), Rect { height: r.height.min(1), ..r });
-                }
-                y += ALTO_BANDA;
-            }
+        v.push(("−", "gastos del negocio".into(), t.gastos));
+        if solo(ACTIVIDAD) {
+            v.push(("=", "lo que ganas".into(), fmt::r2(t.generado - t.iva - t.gastos)));
         }
     }
-}
-
-/// Con la cajita de calendario (y el texto al lado) si caben en `w` columnas.
-fn con_cajita(w: u16) -> bool {
-    w >= CAJITA_PLAZO.0 + 2 + 22
-}
-
-/// El próximo plazo, en texto: cuál, sus fechas («del 1 ene al 1 feb»; sin la cajita, que dice el año, «… al 1 feb
-/// 2027») y cuánto falta para que empiece o termine.
-fn textos_plazo(q: &str, ini: &str, fin: &str, con_cajita: bool) -> (Line<'static>, Line<'static>, Line<'static>) {
-    let hoy = fmt::hoy();
-    let anio = fmt::anio_de(fin);
-    let hasta = if con_cajita { dia_corto(fin, anio) } else { fecha_corta(fin) };
-    let fechas = format!("del {} al {hasta}", dia_corto(ini, anio));
-    let ac = negrita().fg(tema::acento());
-    let gris = tema::apagado();
-    let dias = |n: i64| if n == 1 { "1 día".to_string() } else { format!("{n} días") };
-    let falta = if ini > hoy.as_str() {
-        Line::from(vec![Span::styled("empieza en ", gris), Span::styled(dias(fmt::dias_entre(&hoy, ini)), ac)])
+    let ss = fmt::r2(t.seguridad_social - empresa);
+    // Con Renta, el IRPF de verdad; sin ella, lo adelantado (lo retenido en tu nómina, como en Utilidades).
+    let et_ss = if solo(ACTIVIDAD) { "tu cuota de autónomo" } else { "Seguridad Social pagada por ti" };
+    let et_irpf = if r.con_renta {
+        "IRPF"
+    } else if solo(SUELDO) {
+        "IRPF pagado por ti"
     } else {
-        match fmt::dias_entre(&hoy, fin) {
-            0 => Line::styled("hoy es el último día", ac),
-            n => Line::from(vec![Span::styled("faltan ", gris), Span::styled(dias(n), ac)]),
-        }
+        "IRPF adelantado"
     };
-    (Line::from(format!("el {q}")), Line::styled(fechas, gris), falta)
-}
-
-/// Las filas que ocupa el próximo plazo (con su título) en `w` columnas.
-fn alto_plazo(w: u16) -> u16 {
-    1 + if con_cajita(w) { CAJITA_PLAZO.1 } else { 3 }
-}
-
-/// El próximo plazo desde arriba de `area` (y en su título, en rojo, cuántos modelos hay vencidos): la cajita con el último día y, al lado, cuál es, sus fechas
-/// y cuánto falta; si no cabe la cajita, solo el texto.
-fn pintar_plazo(f: &mut Frame, area: Rect, (q, ini, fin): &(String, String, String), limite: Rect, vencidos: usize) {
-    let fila = |y: u16, x: u16| Rect { x: area.x + x, y: area.y + y, width: area.width.saturating_sub(x), height: 1 }.intersection(limite);
-    let mut titulo = titulo_bloque("próximo plazo");
-    if vencidos > 0 {
-        titulo.push_span(Span::styled(format!(" · {vencidos} vencido{}", if vencidos == 1 { "" } else { "s" }), negrita().fg(tema::MAL)));
-    }
-    f.render_widget(Paragraph::new(titulo), fila(0, 0));
-    let (cual, fechas, falta) = textos_plazo(q, ini, fin, con_cajita(area.width));
-    if con_cajita(area.width) {
-        let caja = Rect { y: area.y + 1, height: CAJITA_PLAZO.1, ..area }.intersection(limite);
-        if caja.height == CAJITA_PLAZO.1 {
-            cajita_plazo(f, caja, fin);
-        }
-        let x = CAJITA_PLAZO.0 + 2;
-        // Como en el boceto: cuál y sus fechas, arriba; cuánto falta, a la altura del día.
-        for (y, l) in [(1, cual), (2, fechas), (4, falta)] {
-            f.render_widget(Paragraph::new(l), fila(y, x));
-        }
-    } else {
-        for (y, l) in [(1, cual), (2, fechas), (3, falta)] {
-            f.render_widget(Paragraph::new(l), fila(y, 0));
-        }
-    }
-}
-
-/// Dónde va cada cosa del contenido (menos la fila de abajo, la de tus datos).
-#[derive(Default)]
-struct Plan {
-    /// Arriba: «Así va tu 2026, hasta hoy.» y qué eres ahora.
-    arriba: Vec<Line<'static>>,
-    /// Lo de en medio: hasta dónde llega (lo que se salga, se recorta).
-    medio: Rect,
-    anio: Option<(Rect, Vec<FilaAnio>)>,
-    plazo: Option<Rect>,
-    bloques: Vec<(Rect, Vec<Line<'static>>)>,
-    /// ¿Ha cabido todo entero? ¿Y lo que corre prisa?
-    entero: bool,
-    urgente_entero: bool,
-}
-
-/// Las columnas, de la que va más corta (`y`: por qué fila va cada una) a la que más.
-fn por_orden(y: &[u16]) -> Vec<usize> {
-    let mut v: Vec<usize> = (0..y.len()).collect();
-    v.sort_by_key(|&c| (y[c], c));
+    v.push(("−", et_ss.into(), ss));
+    v.push(("−", et_irpf.into(), t.irpf));
+    v.push(("=", "te queda".into(), t.queda));
     v
 }
 
-/// Pone un bloque en la primera columna de `orden` en la que cabe entero o, si no cabe en ninguna, lo que quepa de
-/// él (sus primeras filas) en la que tenga más sitio. `y`: por qué fila va cada columna.
-fn poner(plan: &mut Plan, b: &Bloque, cols: &[Rect], orden: &[usize], y: &mut [u16]) {
-    let fin = plan.medio.bottom();
-    let libre = |c: usize, y: &[u16]| fin.saturating_sub(y[c]);
-    let entero = orden.iter().copied().find(|&c| b.alto(cols[c].width) <= libre(c, y));
-    plan.entero &= entero.is_some();
-    plan.urgente_entero &= entero.is_some() || !b.urge;
-    let Some(c) = entero.or_else(|| orden.iter().copied().max_by_key(|&c| (libre(c, y), std::cmp::Reverse(c)))) else { return };
-    let lineas = b.lineas(cols[c].width, libre(c, y));
-    if !lineas.is_empty() {
-        let alto = lineas.len() as u16;
-        plan.bloques.push((Rect { y: y[c], height: alto, ..cols[c] }, lineas));
-        y[c] += alto + 1;
+/// Cómo va el año en `fin` columnas: su título, los escalones (con tu cuota al mes debajo de la de autónomo), lo que
+/// te queda, sobre su fondo (verde; rojo si es menos que nada), y lo que conviene apartar de ello para tu IRPF.
+fn tu_anio(r: &Reparto, i: &Datos, ap: Option<&Apartar>, fin: u16) -> Vec<Fila> {
+    let gris = tema::apagado();
+    let mut v = vec![Fila::Linea(titulo_bloque(format!("tu {}, hasta hoy", r.y)))];
+    let pasos = cuenta(r);
+    let ultimo = pasos.len() - 1;
+    for (k, (signo, et, x)) in pasos.into_iter().enumerate() {
+        let fuerte = matches!(signo, "" | "=");
+        if k == ultimo {
+            let (c, fondo) = if x < -DIF { (tema::MAL, tema::mezcla(tema::MAL, tema::FONDO, 0.13)) } else { (tema::BIEN, tema::SUAVE_BIEN) };
+            let mut l = en_banda(&et, eur(x), negrita().fg(c), fin);
+            l.spans[0] = Span::styled("= ", gris);
+            v.push(Fila::Banda(l, fondo));
+            continue;
+        }
+        v.push(Fila::Linea(escalon(signo, &et, x, if fuerte { negrita() } else { Style::new() }, fin)));
+        if et == "tu cuota de autónomo"
+            && let Some((cuota, _)) = i.autonomo.as_ref().and_then(|a| a.cuota.as_ref())
+        {
+            let base = i.autonomo.as_ref().and_then(|a| a.cotizacion.base).map(|b| format!(" (base {})", eur(b))).unwrap_or_default();
+            v.push(Fila::Linea(Line::styled(format!("    {} al mes{base}", eur(*cuota)), gris)));
+        }
     }
+    // Lo que te queda no es todo tuyo si lo adelantado no llega a lo que te tocará: eso, aparte.
+    if let Some(a) = ap {
+        let l = if a.falta > DIF {
+            let et = if a.como_mucho { "  de ello, aparta para tu IRPF (como mucho)" } else { "  de ello, aparta para tu IRPF" };
+            guia(Span::raw(et), format!("≈ {}", eur(a.falta)), Style::new().fg(tema::AVISO), fin)
+        } else {
+            Line::styled("  lo adelantado cubre el IRPF de lo que llevas ganado", gris)
+        };
+        v.push(Fila::Linea(l));
+    }
+    v
+}
+
+/// «pagas el 31 % en impuestos (12 %) y cotizaciones (19 %)», de lo que entró menos los gastos (si es algo y pagas
+/// algo). Con lo que conviene apartar, con el IRPF que te tocará por lo ganado (no solo lo adelantado), y con «≈».
+fn pagas(r: &Reparto, ap: Option<&Apartar>) -> Option<Line<'static>> {
+    let t = &r.total;
+    let irpf = ap.map_or(t.irpf, |a| (t.irpf + a.falta).max(0.0));
+    if t.base() <= DIF || irpf + t.seguridad_social <= DIF {
+        return None;
+    }
+    let mut l = lo_que_pagas(irpf, t.seguridad_social, t.base());
+    if ap.is_some() {
+        l.spans.insert(0, Span::styled("≈ ", tema::apagado()));
+    }
+    Some(l)
+}
+
+/* ================= lo de ti y lo que urge ================= */
+
+/// Unas líneas de ti, en gris y cada una en una fila: tu certificado (si no caduca pronto: entonces va arriba), tu
+/// alta de autónomo con su actividad (el IAE de tu última Renta o, si no, la de la Seguridad Social) y tu empresa.
+fn de_ti(s: &Inicio, ctx: &Ctx, w: usize) -> Vec<Line<'static>> {
+    let gris = tema::apagado();
+    let mut v = Vec::new();
+    if let Some(c) = ctx.certificado.as_deref().filter(|c| c.dias_para_caducar() >= 60) {
+        v.push(format!("certificado de {}, hasta el {}", c.nombre_completo(), fecha_corta(&c.caduca)));
+    }
+    if let Some(a) = s.i.autonomo.as_ref().filter(|a| !a.alta.is_empty() && a.baja.is_empty()) {
+        let mut t = format!("de alta en autónomos desde el {}", fecha_corta(&a.alta));
+        if !s.iae.is_empty() {
+            t.push_str(&format!(" · IAE {}", s.iae));
+        } else if let Some(x) = a.actividades.first().filter(|x| !x.cnae.trim().is_empty()) {
+            t.push_str(&format!(" · CNAE {}", x.cnae.trim()));
+        }
+        v.push(t);
+    }
+    if let Some(n) = s.i.empleo.as_ref().filter(|n| s.i.empleo_ahora && !n.empresas.is_empty()) {
+        v.push(format!("por cuenta ajena en {}", n.empresas.join(" y ")));
+    }
+    v.into_iter().map(|t| Line::styled(cortar(&t, w), gris)).collect()
+}
+
+/// Lo que no se ha podido traer la última vez (hasta 4 cosas), en MAL. Con poco sitio (`cortos`), cada una en una
+/// fila, cortada si no cabe (lo de Hacienda y la Seguridad Social, entero, también está con «!», en los fallos).
+fn errores(ctx: &Ctx, w: usize, cortos: bool) -> Vec<Line<'static>> {
+    let Some((_, _, errores)) = ctx.sincronizado.as_ref().filter(|_| ctx.sincronizando.is_none()) else { return Vec::new() };
+    if errores.is_empty() {
+        return Vec::new();
+    }
+    let mal = Style::new().fg(tema::MAL);
+    let mut v = vec![titulo_bloque("no se ha podido traer")];
+    for e in errores.iter().take(4) {
+        if cortos {
+            v.push(Line::from(vec![Span::styled("✗ ", negrita().fg(tema::MAL)), Span::styled(cortar(e, w.saturating_sub(2)), mal)]));
+        } else {
+            v.extend(envolver(&[("✗".into(), negrita().fg(tema::MAL)), (e.clone(), mal)], w, 2));
+        }
+    }
+    v
+}
+
+/// Tu certificado, si caduca en menos de 60 días (o ya caducó): cuándo y que lo renueves.
+fn certificado(ctx: &Ctx, w: usize) -> Vec<Line<'static>> {
+    let Some(c) = ctx.certificado.as_deref() else { return Vec::new() };
+    let dias = c.dias_para_caducar();
+    if dias >= 60 {
+        return Vec::new();
+    }
+    let st = negrita().fg(if dias < 0 { tema::MAL } else { tema::AVISO });
+    let verbo = if dias < 0 { "caducó" } else { "caduca" };
+    let t = format!("Tu certificado {verbo} el {} ({}): renuévalo en la web de la FNMT.", fecha_corta(&c.caduca), plazo_en_dias(dias));
+    envolver(&[(t, st)], w, 0)
+}
+
+/// Pinta las filas desde arriba de `area` (lo que no quepa, fuera). Devuelve la fila siguiente.
+fn pintar(f: &mut Frame, area: Rect, y: u16, filas: Vec<Fila>, fin: u16) -> u16 {
+    let mut y = y;
+    for fila in filas {
+        let r = Rect { y, height: 1, ..area }.intersection(area);
+        match fila {
+            Fila::Linea(l) => f.render_widget(Paragraph::new(l), r),
+            Fila::Banda(l, fondo) => {
+                f.buffer_mut().set_style(Rect { width: (fin + 2).min(area.width), ..r }, Style::new().bg(fondo));
+                f.render_widget(Paragraph::new(l), r);
+            }
+        }
+        y += 1;
+    }
+    y
 }
 
 impl Inicio {
-    /// Dónde va cada cosa en `area`. Arriba, «Así va tu 2026, hasta hoy.» y qué eres ahora. En medio, en dos columnas
-    /// si caben (en una, si no): a la izquierda, cómo va el año; a la derecha, el próximo plazo y lo último; y debajo,
-    /// los demás bloques, de más a menos importante, cada uno en la columna que vaya más corta. `holgado`: con aire
-    /// entre las partes (sin él, cabe más); `cortos`: lo que no se ha podido traer, en una fila cada cosa.
-    fn planear(&self, area: Rect, ctx: &Ctx, holgado: bool, cortos: bool) -> Plan {
-        let i = &self.i;
-        let gris = tema::apagado();
-        let ahora = match (i.empleo_ahora, i.autonomo_ahora) {
-            (true, true) => "Ahora trabajas por cuenta ajena y por tu cuenta (en autónomos).",
-            (false, true) => "Ahora trabajas por tu cuenta (de alta en autónomos).",
-            (true, false) => "Ahora trabajas por cuenta ajena.",
-            (false, false) => "Ahora no constas de alta en autónomos ni con nóminas recientes.",
-        };
-        let mut arriba = Vec::new();
-        if self.anio.is_some() {
-            let mut l = Line::from(vec![Span::styled(format!("Así va tu {}", fmt::anio_actual()), negrita()), Span::styled(", hasta hoy.", gris)]);
-            // Sin aire, qué eres ahora va en la misma fila, si cabe.
-            if !holgado && l.width() + 3 + ahora.chars().count() <= area.width as usize {
-                l.push_span(Span::styled(format!("   {ahora}"), gris));
-                arriba.push(l);
-            } else {
-                arriba.push(l);
-                arriba.extend(envolver(&[(ahora.to_string(), gris)], area.width as usize, 0));
-            }
-        } else {
-            arriba.extend(envolver(&[(ahora.to_string(), gris)], area.width as usize, 0));
+    /// Rehace lo calculado si han cambiado los datos o el certificado.
+    fn preparar(&mut self, ctx: &Ctx) {
+        let clave = (ctx.generacion, ctx.certificado.is_some());
+        if self.clave.as_ref() != Some(&clave) {
+            let d = &ctx.datos;
+            let y = fmt::anio_actual();
+            self.i = inicio(d, ctx.certificado.as_deref());
+            let det = crate::informe::anio::detalle(d, y);
+            let r = reparto(d, &det, None);
+            self.anio = (r.total.generado.abs() > 0.005).then_some(r);
+            self.apartar = apartar(d, y, &fmt::hoy());
+            self.iae = d.lecturas.rentas.values().rev().find_map(|r| r.actividad.as_ref().map(|a| a.iae.trim().to_string()).filter(|x| !x.is_empty())).unwrap_or_default();
+            // Los modelos del año en curso; sin la sección de Autónomo, solo lo de cualquiera.
+            self.modelos.fijo = Some(y);
+            self.modelos.solo_comunes = !crate::informe::situacion(d).autonomo;
+            self.clave = Some(clave);
         }
-        // Lo vencido va junto al próximo plazo, sin quitarle sitio a nada; si no hay plazo que enseñar, aquí arriba.
-        if ctx.vencidos > 0 && i.proximo_plazo.is_none() {
-            let que = if ctx.vencidos == 1 { "Tienes 1 modelo vencido sin presentar".to_string() } else { format!("Tienes {} modelos vencidos sin presentar", ctx.vencidos) };
-            let aviso = envolver(&[(que, negrita().fg(tema::MAL)), (" · pulsa a y 3".to_string(), gris)], area.width as usize, 0);
-            arriba.splice(0..0, aviso);
-        }
-        let n_arriba = arriba.len() as u16;
-        // Debajo, la fila de tus datos (y, con aire, una vacía encima).
-        let medio = Rect { y: area.y + n_arriba + 1, height: area.height.saturating_sub(n_arriba + 1 + 1 + u16::from(holgado)), ..area };
-        let mut plan = Plan { arriba, medio, entero: true, urgente_entero: true, ..Default::default() };
-
-        // Como en el boceto, de 46 columnas como mucho cada una: más anchas, las cifras quedan lejos de lo que son.
-        let dos = area.width >= 72;
-        let hueco = if area.width >= 90 { 4 } else { 3 };
-        let izq = if dos { COLUMNA.min(area.width - hueco - 33) } else { area.width };
-        let mut cols = vec![Rect { width: izq, ..medio }];
-        if dos {
-            cols.push(Rect { x: medio.x + izq + hueco, width: (area.width - izq - hueco).min(COLUMNA), ..medio });
-        }
-        let mut y: Vec<u16> = cols.iter().map(|c| c.y).collect();
-
-        if let Some(r) = &self.anio {
-            let filas = filas_anio(r, cols[0].width, holgado);
-            let alto = alto_anio(&filas);
-            plan.entero &= y[0] + alto <= medio.bottom();
-            plan.anio = Some((Rect { y: y[0], height: alto, ..cols[0] }, filas));
-            y[0] += alto + 1;
-        }
-        // El plazo y lo último, juntos: a la derecha del año o, sin él, en la columna más corta.
-        let lado = if self.anio.is_some() && dos { 1 } else { por_orden(&y)[0] };
-        if i.proximo_plazo.is_some() {
-            let alto = alto_plazo(cols[lado].width);
-            if y[lado] + alto <= medio.bottom() {
-                plan.plazo = Some(Rect { y: y[lado], height: alto, ..cols[lado] });
-                y[lado] += alto + 1;
-            } else {
-                plan.entero = false;
-            }
-        }
-        if let Some(b) = bloque_ultimo(i) {
-            let mut orden = por_orden(&y);
-            orden.sort_by_key(|&c| c != lado);
-            poner(&mut plan, &b, &cols, &orden, &mut y);
-        }
-        for b in bloques(i, ctx, cortos) {
-            let orden = por_orden(&y);
-            poner(&mut plan, &b, &cols, &orden, &mut y);
-        }
-        plan
+        self.modelos.preparar(ctx, &fmt::hoy());
     }
 }
 
@@ -547,40 +295,52 @@ impl Pantalla for Inicio {
     }
 
     fn dibujar(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
-        let clave = (ctx.generacion, ctx.certificado.is_some(), ctx.sincronizando.clone());
-        if self.clave.as_ref() != Some(&clave) {
-            self.i = inicio(&ctx.datos, ctx.certificado.as_deref());
-            let det = crate::informe::anio::detalle(&ctx.datos, fmt::anio_actual());
-            let r = reparto(&ctx.datos, &det, None);
-            self.anio = (r.total.generado.abs() > 0.005).then_some(r);
-            self.clave = Some(clave);
-        }
+        self.preparar(ctx);
         if area.width == 0 || area.height == 0 {
             return;
         }
-        // Con aire si hay sitio; si así no cabe todo entero, sin él; y si ni así cabe entero lo que corre prisa, con lo
-        // que no se ha podido traer en una fila cada cosa.
-        let mut plan = Plan::default();
-        for (holgado, cortos) in [(true, false), (false, false), (false, true)] {
-            if holgado && area.height < 28 {
-                continue;
-            }
-            plan = self.planear(area, ctx, holgado, cortos);
-            if plan.entero || (!holgado && plan.urgente_entero) {
-                break;
-            }
+        let hoy = fmt::hoy();
+        let fin = area.width.saturating_sub(2).min(FIN);
+        let w = fin as usize + 2;
+        // Debajo de todo, la fila de tus datos, con una de aire encima.
+        let alto = area.height.saturating_sub(2);
+        let mut urge = errores(ctx, w, false);
+        urge.extend(certificado(ctx, w));
+        let modelos = self.modelos.alto(area.width, &hoy);
+        // Lo de debajo de los modelos, de lo que más importa a lo que menos: la cuenta del año, cuánto pagas y lo
+        // de ti. Se quita desde el final hasta que a los modelos les quede su sitio.
+        let mut abajo: Vec<Vec<Fila>> = Vec::new();
+        if let Some(r) = &self.anio {
+            abajo.push(tu_anio(r, &self.i, self.apartar.as_ref(), fin));
+            abajo.extend(pagas(r, self.apartar.as_ref()).map(|l| vec![Fila::Linea(l)]));
+        }
+        let ti = de_ti(self, ctx, w);
+        if !ti.is_empty() {
+            abajo.push(ti.into_iter().map(Fila::Linea).collect());
+        }
+        let ocupa = |urge: &[Line], abajo: &[Vec<Fila>]| {
+            let n = |v: usize| if v > 0 { v as u16 + 1 } else { 0 };
+            n(urge.len()) + abajo.iter().map(|b| b.len() as u16 + 1).sum::<u16>()
+        };
+        while !abajo.is_empty() && alto.saturating_sub(ocupa(&urge, &abajo)) < modelos.min(MIN_MODELOS) {
+            abajo.pop();
+        }
+        if alto.saturating_sub(ocupa(&urge, &abajo)) < modelos.min(MIN_MODELOS) {
+            urge = errores(ctx, w, true);
+            urge.extend(certificado(ctx, w));
         }
 
-        let n_arriba = plan.arriba.len() as u16;
-        f.render_widget(Paragraph::new(plan.arriba), Rect { height: n_arriba, ..area }.intersection(area));
-        if let Some((r, filas)) = plan.anio {
-            pintar_anio(f, r, filas, plan.medio);
+        let zona = Rect { height: alto, ..area };
+        let mut y = area.y;
+        if !urge.is_empty() {
+            y = pintar(f, zona, y, urge.into_iter().map(Fila::Linea).collect(), fin) + 1;
         }
-        if let (Some(r), Some(p)) = (plan.plazo, &self.i.proximo_plazo) {
-            pintar_plazo(f, r, p, plan.medio, ctx.vencidos);
-        }
-        for (r, lineas) in plan.bloques {
-            f.render_widget(Paragraph::new(lineas), r);
+        let para_modelos = alto.saturating_sub(y - area.y).saturating_sub(abajo.iter().map(|b| b.len() as u16 + 1).sum::<u16>());
+        let h = modelos.min(para_modelos);
+        self.modelos.dibujar(f, Rect { y, height: h, ..area }.intersection(zona), &hoy);
+        y += h;
+        for b in abajo {
+            y = pintar(f, zona, y + 1, b, fin);
         }
 
         // Abajo del todo, siempre a la vista: dónde están tus datos y qué versión es.
@@ -592,8 +352,19 @@ impl Pantalla for Inicio {
         }
     }
 
-    fn tecla(&mut self, _k: KeyEvent, _ctx: &mut Ctx) -> bool {
-        false
+    /// Las de la lista de los modelos, como en Modelos; `d` lleva a Modelos con ese trimestre abierto.
+    fn tecla(&mut self, k: KeyEvent, ctx: &mut Ctx) -> bool {
+        self.preparar(ctx);
+        match self.modelos.tecla(k, ctx) {
+            Accion::Usada => true,
+            Accion::VerTodo(_) if self.modelos.solo_comunes => true,
+            Accion::VerTodo(c) => {
+                ctx.ver_modelo = Some(c);
+                ctx.ir_a = Some(crate::tui::impuestos::TITULO);
+                true
+            }
+            Accion::Nada => false,
+        }
     }
 
     fn usa_anio(&self) -> bool {
@@ -601,13 +372,20 @@ impl Pantalla for Inicio {
     }
 
     fn atajos(&self) -> Vec<(&'static str, &'static str)> {
-        vec![("S", "traer lo último"), ("Tab", "más")]
+        let mut v = self.modelos.atajos();
+        // Sin la sección de Autónomo, no hay a dónde ir con `d`.
+        if self.modelos.solo_comunes {
+            v.retain(|x| x.0 != "d");
+        }
+        v
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::informe::reparto::Fuente;
+    use crate::tui::prueba::{app_con, cargar, caso, ir, pantalla};
 
     #[test]
     fn el_borde_de_abajo() {
@@ -622,21 +400,85 @@ mod tests {
         assert!(v.is_none() && d.ends_with("ana-perez") && d.chars().count() <= 40, "{d}");
     }
 
-    #[test]
-    fn listas_y_fechas_cortas() {
-        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(y_lista(&v(&["130"])), "130");
-        assert_eq!(y_lista(&v(&["130", "303"])), "130 y 303");
-        assert_eq!(y_lista(&v(&["130", "303", "390"])), "130, 303 y 390");
-        assert_eq!(dia_corto("2026-10-14", 2026), "14 oct");
-        assert_eq!(dia_corto("2027-01-28", 2026), "28 ene 2027");
+    /// Un reparto inventado con esas fuentes (lo de tu empresa por ti, en el sueldo) y su total, como lo suma la app.
+    fn reparto_de(fuentes: Vec<Fuente>, empresa: f64, con_renta: bool) -> Reparto {
+        let mut t = Fuente { nombre: "Total", ..Default::default() };
+        for f in &fuentes {
+            t.generado += f.generado;
+            t.gastos += f.gastos;
+            t.iva += f.iva;
+            t.seguridad_social += f.seguridad_social;
+            t.irpf += f.irpf;
+        }
+        // Con Renta, las deducciones van solo en el IRPF del total.
+        if con_renta {
+            t.irpf -= 321.0;
+        }
+        t.queda = fmt::r2(t.generado - t.gastos - t.iva - t.seguridad_social - t.irpf);
+        // Como `reparto`: el sueldo lleva lo de tu empresa por ti (y su Seguridad Social, también).
+        let sueldo = fuentes.iter().find(|f| f.nombre == SUELDO).map(|f| (f.generado - empresa, empresa));
+        let ss = |n: &str| fuentes.iter().find(|f| f.nombre == n).map_or(0.0, |f| f.seguridad_social);
+        let tu_ss = (ss(SUELDO) - empresa, ss(ACTIVIDAD));
+        Reparto { y: 2026, fuentes, total: t, sueldo, tu_ss, con_renta, ..Default::default() }
     }
 
-    /// Una persona con todo: alta de autónoma (con su actividad, su cuota y sus bases), nómina, lo presentado en
-    /// Hacienda, una nómina de este año y su certificado (que caduca `en` días), con lo traído (y lo que no).
+    fn sueldo() -> Fuente {
+        Fuente { nombre: SUELDO, generado: 39_960.0, seguridad_social: 11_865.0, irpf: 4_500.0, ..Default::default() }
+    }
+    fn actividad() -> Fuente {
+        Fuente { nombre: ACTIVIDAD, generado: 24_200.0, iva: 4_200.0, gastos: 3_000.0, seguridad_social: 3_600.0, irpf: 2_100.0, ..Default::default() }
+    }
+    fn ahorro() -> Fuente {
+        Fuente { nombre: AHORRO, generado: 800.0, irpf: 152.0, ..Default::default() }
+    }
+
+    /// La cuenta cuadra al céntimo: la primera fila, más las «+» y menos las «−», da lo que te queda; y cada «=» de
+    /// en medio, lo de hasta ahí. Solo autónomo, solo sueldo, las dos cosas, con ahorro y con Renta.
+    #[test]
+    fn la_cuenta_cuadra() {
+        let casos = [
+            (reparto_de(vec![actividad()], 0.0, false), vec!["lo que has facturado", "gastos del negocio", "lo que ganas", "tu cuota de autónomo", "IRPF adelantado", "te queda"]),
+            (reparto_de(vec![sueldo()], 9_960.0, false), vec!["coste para tu empresa", "Seguridad Social pagada por la empresa", "tu sueldo bruto", "Seguridad Social pagada por ti", "IRPF pagado por ti", "te queda"]),
+            (reparto_de(vec![sueldo(), actividad()], 9_960.0, false), vec!["tu sueldo bruto", "lo que has facturado", "gastos del negocio", "Seguridad Social pagada por ti", "IRPF adelantado", "te queda"]),
+            (reparto_de(vec![sueldo(), actividad(), ahorro()], 9_960.0, true), vec!["tu sueldo bruto", "lo que has facturado", "intereses, dividendos y ventas", "gastos del negocio", "Seguridad Social pagada por ti", "IRPF", "te queda"]),
+        ];
+        for (r, etiquetas) in casos {
+            let v = cuenta(&r);
+            assert_eq!(v.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), etiquetas);
+            let mut suma = 0.0;
+            for (signo, et, x) in &v {
+                match *signo {
+                    "" | "+" => suma += x,
+                    "−" => suma -= x,
+                    _ => assert!((suma - x).abs() < 0.005, "«= {et}» es {x} y la cuenta da {suma}"),
+                }
+            }
+            assert!((v.last().unwrap().2 - r.total.queda).abs() < 0.005);
+            // Tu sueldo bruto es el de tu nómina, y tu Seguridad Social, la tuya (sin la de tu empresa).
+            let fila = |et: &str| v.iter().find(|x| x.1 == et).map(|x| x.2);
+            if let Some((bruto, _)) = r.sueldo {
+                assert!((fila("tu sueldo bruto").unwrap() - bruto).abs() < 0.005);
+            }
+            let tuya = fila("Seguridad Social pagada por ti").or(fila("tu cuota de autónomo")).unwrap();
+            assert!((tuya - r.tu_ss.0 - r.tu_ss.1).abs() < 0.005);
+        }
+        // Sin base (con más gastos que ingresos), sin el porcentaje.
+        let mut a = actividad();
+        a.gastos = 30_000.0;
+        assert!(pagas(&reparto_de(vec![a], 0.0, false), None).is_none());
+        assert!(pagas(&reparto_de(vec![actividad()], 0.0, false), None).is_some_and(|l| l.to_string().starts_with("pagas el ")));
+        // Con lo que falta por apartar, cuenta en el IRPF: 2.100 adelantados y 1.900 que faltan son 4.000, de 17.000
+        // que ganas (24.200 − 4.200 de IVA − 3.000 de gastos): el 24 %.
+        let ap = Apartar { falta: 1_900.0, como_mucho: false, reglas: 2026 };
+        let l = pagas(&reparto_de(vec![actividad()], 0.0, false), Some(&ap)).unwrap().to_string();
+        assert!(l.starts_with("≈ pagas el ") && l.contains("en impuestos (24 %)"), "{l}");
+    }
+
+    /// Una persona con todo: alta de autónoma (con su cuota y su base), nómina, lo presentado en Hacienda y su
+    /// certificado (que caduca `en` días), con lo traído (y lo que no).
     fn con_todo(en: i64, errores: &[&str]) -> crate::tui::App {
         use crate::dominio::hacienda::{Consulta, Decl, Modelo};
-        use crate::dominio::tgss::{Actividad, Alta, Cotizacion, Liquidacion, Mutua};
+        use crate::dominio::tgss::{Alta, Cotizacion, Liquidacion};
         let mut a = crate::tui::prueba::app();
         let mut c = crate::red::certificado::Certificado::de_prueba("00000000T", "ANA", "PRUEBA");
         c.caduca = fmt::sumar_dias(&fmt::hoy(), en);
@@ -649,23 +491,14 @@ mod tests {
         let t = &mut d.tgss;
         t.reta = true;
         t.alta = Alta { fecha: "2023-03-01".into(), ..Default::default() };
-        t.mutua = Mutua { entidad: "Mutua de Prueba".into() };
-        t.actividades = vec![Actividad { inicio: "2023-03-01".into(), tipo: "Trabajador por cuenta propia".into(), cnae: "6201".into(), cnae_texto: "PROGRAMACION INFORMATICA".into() }];
-        t.cotizacion = Cotizacion {
-            rendimientos_previstos: Some(18000.0),
-            base: Some(1150.0),
-            base_proxima: Some(1200.0),
-            base_proxima_desde: format!("{}-01-01", y + 1),
-            ultima_cuota: Some(294.0),
-            ultima_cuota_mes: "octubre".into(),
-        };
+        t.cotizacion = Cotizacion { base: Some(1150.0), ultima_cuota: Some(294.0), ultima_cuota_mes: "octubre".into(), ..Default::default() };
         for n in 1..=2 {
             t.nomina.meses.insert(fmt::mes_mas(fmt::ym(&fmt::hoy()), -n), vec![Liquidacion { empresa: "Empresa de Prueba SL".into(), ..Default::default() }]);
         }
         let decl = |m: &str| Decl { modelo: m.into(), ejercicio: y - 1, periodo: "4T".into(), justificante: format!("{m}0000000001"), fecha: format!("{y}-01-28T10:00:00"), ..Default::default() };
         let modelos = ["130", "303"].map(|m| (m.to_string(), Modelo { fecha: fmt::ahora(), decl: vec![decl(m)] }));
         d.hacienda.insert(y - 1, Consulta { fecha: fmt::ahora(), modelos: modelos.into_iter().collect(), ..Default::default() });
-        crate::tui::prueba::ir(&mut a, "Inicio");
+        ir(&mut a, "Inicio");
         a
     }
 
@@ -675,31 +508,43 @@ mod tests {
         }
     }
 
-    /// Con todo y sin prisa, a 120×36 cabe todo entero: el año, el plazo, lo último, lo de autónomo (con su
-    /// actividad), la nómina y el certificado (con lo traído y quién lo emitió). Sin el «Hola» repetido.
+    /// Con todo y sin prisa, a 120×36: la lista de Modelos, la cuenta del año (con lo que conviene apartar para el
+    /// IRPF) y unas líneas de ti. Nada de lo de antes (tu nómina, quién emitió tu certificado, la cajita).
     #[test]
-    fn con_todo_cabe_entero() {
-        use crate::tui::prueba::pantalla;
+    fn con_todo_y_poco() {
         let mut a = con_todo(400, &[]);
         let p = pantalla(&mut a, 120, 36);
         ver(&p);
-        for t in ["Así va tu", "te queda", "próximo plazo", "lo último", "✓ 130 y 303 del 4T", "autónomo", "tu cuota de octubre", "6201 · Programacion", "empleo", "Tu última nómina", "consultada hasta", "tu certificado", "Traído hoy", "Emitido por Pruebas", "Tus datos:"] {
+        for t in [
+            "por presentar",
+            "con tus datos",
+            "vencido",
+            "hasta hoy",
+            "tu sueldo bruto",
+            "+ lo que has facturado",
+            "= te queda",
+            "certificado de Ana Prueba, hasta el",
+            "de alta en autónomos desde el 1 mar 2023",
+            "por cuenta ajena en Empresa de Prueba SL",
+            "Tus datos:",
+        ] {
             assert!(p.contains(t), "falta «{t}»:\n{p}");
         }
-        assert!(!p.contains("Hola, Ana."), "el saludo, solo arriba a la derecha:\n{p}");
-        // A 80×24 no cabe todo, pero sí lo principal.
+        assert!(p.contains("aparta para tu IRPF") || p.contains("lo adelantado cubre"), "{p}");
+        for t in ["Así va tu", "Tu última nómina", "Emitido por", "próximo plazo", "┌", "último presentado"] {
+            assert!(!p.contains(t), "sobra «{t}»:\n{p}");
+        }
+        // A 80×24 no cabe todo, pero sí lo que hay por presentar y la cuenta.
         let p = pantalla(&mut a, 80, 24);
         ver(&p);
-        for t in ["Así va tu", "te queda", "próximo plazo", "lo último", "autónomo", "Tus datos:"] {
+        for t in ["por presentar", "vencido", "= te queda", "Tus datos:"] {
             assert!(p.contains(t), "falta «{t}»:\n{p}");
         }
     }
 
-    /// Si el certificado caduca pronto y algo no se ha podido traer, eso va lo primero de lo de debajo y se ve entero,
-    /// también a 80×24.
+    /// Lo que no se ha podido traer y el certificado que caduca pronto se ven siempre, también a 80×24.
     #[test]
-    fn lo_que_falla_y_el_certificado_van_primero() {
-        use crate::tui::prueba::pantalla;
+    fn lo_que_falla_y_el_certificado_se_ven() {
         let errores = [
             "Seguridad Social: no se ha podido conectar con el servidor (tiempo agotado)",
             "Hacienda (2026): la sede electrónica no responde, inténtalo más tarde",
@@ -710,44 +555,55 @@ mod tests {
         for (w, h) in [(120, 36), (80, 24)] {
             let p = pantalla(&mut a, w, h);
             ver(&p);
-            assert!(p.contains("no se ha podido traer"), "{w}x{h}:\n{p}");
-            for e in ["✗ Seguridad Social:", "✗ Hacienda (2026):", "✗ PDF del 303", "✗ Seguridad Social (nóminas):"] {
+            for e in ["no se ha podido traer", "✗ Seguridad Social:", "✗ Hacienda (2026):", "✗ PDF del 303", "✗ Seguridad Social (nóminas):"] {
                 assert!(p.contains(e), "{w}x{h}: falta «{e}»:\n{p}");
             }
-            assert!(p.contains("tu certificado") && p.contains("Caduca el") && p.contains("renuévalo"), "{w}x{h}:\n{p}");
-            assert!(p.contains("Así va tu") && p.contains("te queda"), "{w}x{h}:\n{p}");
+            assert!(p.contains("Tu certificado caduca el") && p.contains("renuévalo"), "{w}x{h}:\n{p}");
+            assert!(p.contains("por presentar") && p.contains("vencido"), "{w}x{h}:\n{p}");
         }
     }
 
-    /// Sin nada del año (el 1 de enero, por ejemplo): el plazo y lo demás, desde arriba a la izquierda. Y si solo
-    /// trabajas por cuenta ajena: sin plazo, y la nómina antes que lo de autónomo.
+    /// Sin nada del año: lo que hay por presentar, desde arriba. Solo por cuenta ajena: la cuenta como en Utilidades.
     #[test]
     fn sin_el_anio_y_solo_por_cuenta_ajena() {
-        use crate::tui::prueba::{app_con, cargar, caso, ir, pantalla};
+        let dir = caso("b-hacienda");
+        let mut a = app_con(cargar(&dir), &dir);
+        ir(&mut a, "Inicio");
+        let p = pantalla(&mut a, 120, 36);
+        ver(&p);
+        // Lo primero del contenido (tras la cabecera y una fila de aire).
+        let contenido = crate::tui::prueba::sin_menu(&p);
+        let primera = contenido.lines().skip_while(|l| !l.contains('▀')).skip(1).find(|l| !l.trim().is_empty()).unwrap_or_default().to_string();
+        assert!(primera.trim_start().starts_with("por presentar") && p.contains("vencido") && !p.contains("hasta hoy"), "«{primera}»\n{p}");
+
         let dir = caso("a-de-todo");
         let mut d = cargar(&dir);
         d.facturas.clear();
         d.gastos.clear();
-        d.nominas.clear();
-        let mut a = app_con(d.clone(), &dir);
+        d.perfil.fecha_alta.clear();
+        d.nominas.push(crate::dominio::Nomina { id: "n1".into(), anio: fmt::anio_actual(), mes: 1, dinerario: 2000.0, ..Default::default() });
+        let mut a = app_con(d, &dir);
         ir(&mut a, "Inicio");
         let p = pantalla(&mut a, 120, 36);
         ver(&p);
-        let filas: Vec<&str> = p.lines().collect();
-        assert!(!p.contains("Así va tu") && filas[4].contains("Ahora trabajas por tu cuenta"), "{p}");
-        assert!(filas[6].chars().skip(crate::tui::CONTENIDO as usize).collect::<String>().starts_with("próximo plazo"), "a la izquierda:\n{p}");
-        assert!(p.contains("autónomo") && p.contains("De alta desde"), "{p}");
+        assert!(p.contains("tu sueldo bruto") && !p.contains("lo que has facturado") && !p.contains("gastos del negocio"), "{p}");
+        // Sin lo de autónomo: ni sus modelos ni `d`, que llevaría a una sección que no tienes.
+        assert!(!p.contains("303 ") && !p.contains("130 ") && !p.contains("390 ") && !a.pantalla().atajos().iter().any(|x| x.0 == "d"), "{p}");
+    }
 
-        d.perfil.fecha_alta.clear();
-        d.nominas.push(crate::dominio::Nomina { id: "n1".into(), anio: fmt::anio_actual(), mes: 1, dinerario: 2000.0, ..Default::default() });
-        d.tgss.nomina.meses.insert(fmt::mes_mas(fmt::ym(&fmt::hoy()), -1), vec![crate::dominio::tgss::Liquidacion { empresa: "Empresa de Prueba SL".into(), ..Default::default() }]);
-        let mut a = app_con(d, &dir);
-        ir(&mut a, "Inicio");
-        for (w, h) in [(120, 36), (80, 24)] {
-            let p = pantalla(&mut a, w, h);
-            ver(&p);
-            assert!(p.contains("Así va tu") && p.contains("Ahora trabajas por cuenta ajena.") && p.contains("Tu última nómina"), "{p}");
-            assert!(!p.contains("próximo plazo") && !p.contains("gastos del negocio"), "{p}");
-        }
+    /// La lista es la de Modelos: Enter despliega las casillas de la elegida (y otra vez, las pliega) y `d` lleva a
+    /// Modelos con ese trimestre abierto entero.
+    #[test]
+    fn la_lista_es_la_de_modelos() {
+        let mut a = con_todo(400, &[]);
+        crate::tui::prueba::teclas(&mut a, "<enter>");
+        assert!(a.pantalla().atajos().iter().any(|x| x.1 == "plegar"), "{:?}", a.pantalla().atajos());
+        let p = pantalla(&mut a, 120, 36);
+        ver(&p);
+        assert!(p.contains("01 ") || p.contains("07 ") || p.contains("Ninguna casilla"), "las casillas, debajo de la fila:\n{p}");
+        crate::tui::prueba::teclas(&mut a, "<enter>d");
+        assert_eq!(a.titulo_activa(), "Modelos");
+        let p = pantalla(&mut a, 120, 36);
+        assert!(p.contains("IVA · modelo 303"), "el trimestre entero:\n{p}");
     }
 }

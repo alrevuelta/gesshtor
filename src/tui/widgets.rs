@@ -1,5 +1,5 @@
-//! Piezas comunes: los colores (`tema`), las del estilo C2 (puntos guía, banda, sello, barra fina, la cajita del
-//! próximo plazo, las ventanas encima), formularios, un selector con búsqueda y la ventana de confirmar.
+//! Piezas comunes: los colores (`tema`), las del estilo C2 (puntos guía, banda, sello, barra fina, los escalones
+//! del reparto, las ventanas encima), formularios, un selector con búsqueda y la ventana de confirmar.
 //!
 //! Lo básico del estilo C2, para cualquier pantalla:
 //! - Sin cajas: se separa con aire. Los títulos de bloque, con `titulo_bloque` (gris y en minúscula).
@@ -28,7 +28,7 @@ pub mod tema {
     pub const GRIS: Color = Color::Rgb(0x9a, 0x94, 0xaa);
     /// Los puntos guía y lo que es solo decoración (no para texto que haya que leer).
     pub const PUNTOS: Color = Color::Rgb(0x5a, 0x54, 0x6b);
-    /// Las líneas finas: el borde de las ventanas, la cajita del plazo, un tramo neutro de una barra.
+    /// Las líneas finas: el borde de las ventanas, un tramo neutro de una barra.
     pub const MARCO: Color = Color::Rgb(0x6f, 0x69, 0x87);
 
     /// A tu favor, cuadra, ✓.
@@ -229,6 +229,104 @@ pub fn guia<'a>(etiqueta: impl Into<Line<'a>>, cifra: impl Into<String>, estilo:
     l
 }
 
+/// `file://` y la ruta absoluta de `p`, con lo que no es letra, cifra o `-._~/` en %XX (los espacios, los acentos…);
+/// en Windows, con «/» y la letra de la unidad detrás de la tercera barra (`file:///C:/…`).
+pub fn url_de_fichero(p: &std::path::Path) -> String {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let ruta = abs.to_string_lossy().replace('\\', "/");
+    let ruta = if ruta.starts_with('/') { ruta } else { format!("/{ruta}") };
+    let mut url = String::from("file://");
+    for b in ruta.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => url.push(b as char),
+            // La «:» de la unidad de Windows («/C:/…») va tal cual.
+            b':' if cfg!(windows) => url.push(':'),
+            _ => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    url
+}
+
+/// Un enlace (OSC 8) sobre lo ya pintado en la fila `area`: en los terminales que los entienden (iTerm2, WezTerm,
+/// Kitty, Ghostty, Windows Terminal…), Cmd+clic (Ctrl+clic en Linux y Windows) abre `url`; en los demás, no se nota.
+/// Cada celda lleva su principio y su final, con el mismo `id` (para el terminal, un solo enlace): ratatui solo vuelve
+/// a mandar las celdas que cambian, y una a medias dejaría el enlace abierto en lo que se pinte después. Las
+/// secuencias no ocupan: cada celda, de ancho 1.
+pub fn enlace(buf: &mut ratatui::buffer::Buffer, area: Rect, url: &str) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    url.hash(&mut h);
+    let id = format!("{:x}", h.finish());
+    for x in area.left()..area.right() {
+        if let Some(c) = buf.cell_mut((x, area.y)) {
+            let s = format!("\x1b]8;id={id};{url}\x1b\\{}\x1b]8;;\x1b\\", c.symbol());
+            c.set_symbol(&s).set_diff_option(ratatui::buffer::CellDiffOption::ForcedWidth(std::num::NonZeroU16::MIN));
+        }
+    }
+}
+
+/// Lo que se ve de una celda: su símbolo sin las secuencias de un enlace (`enlace`).
+pub fn visible(simbolo: &str) -> String {
+    let mut v = String::new();
+    let mut resto = simbolo;
+    while let Some(i) = resto.find("\x1b]8;") {
+        v.push_str(&resto[..i]);
+        resto = resto[i..].find("\x1b\\").map_or("", |j| &resto[i + j + 2..]);
+    }
+    v.push_str(resto);
+    v
+}
+
+/* ================= el reparto, como en Utilidades ================= */
+
+/// La línea de lo que te queda (al mes, en Utilidades; en el año, en Inicio), sobre su fondo: la etiqueta, con dos
+/// de margen, y la cifra acabando en `fin`, sin puntos; las dos en negrita y en `st`.
+pub fn en_banda(et: &str, cifra: String, st: Style, fin: u16) -> Line<'static> {
+    let hueco = (fin as usize)
+        .saturating_sub(2 + et.chars().count() + cifra.chars().count())
+        .max(1);
+    Line::from(vec![
+        Span::raw("  "),
+        Span::styled(et.to_string(), st),
+        Span::raw(" ".repeat(hueco)),
+        Span::styled(cifra, st),
+    ])
+}
+
+/// «pagas el 41 % en impuestos (12 %) y cotizaciones (29 %)», de `sobre` (lo que cuestas, o lo que ganas en
+/// autónomo): el total, en naranja; los impuestos son el IRPF, y las cotizaciones, lo que falta hasta el total
+/// (así las dos partes suman lo que se ve, aunque cada una redondee).
+pub fn lo_que_pagas(irpf: f64, cotizaciones: f64, sobre: f64) -> Line<'static> {
+    if sobre.abs() <= crate::dominio::fmt::DIF {
+        return Line::styled("pagas — en impuestos y cotizaciones", tema::apagado());
+    }
+    // + 0.0: sin «-0 %».
+    let pct = |x: f64| (x / sobre * 100.0).round() + 0.0;
+    let (total, impuestos) = (pct(irpf + cotizaciones), pct(irpf));
+    Line::from(vec![
+        Span::styled("pagas el ", tema::apagado()),
+        Span::styled(format!("{total} %"), Style::new().add_modifier(Modifier::BOLD).fg(tema::AVISO)),
+        Span::styled(" en impuestos (", tema::apagado()),
+        Span::styled(format!("{impuestos} %"), Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled(") y cotizaciones (", tema::apagado()),
+        Span::styled(format!("{} %", total - impuestos + 0.0), Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled(")", tema::apagado()),
+    ])
+}
+
+/// Un escalón del reparto: el signo («−», «=») en su columna, la etiqueta, los puntos y la cifra acabando en `fin`.
+pub fn escalon(signo: &str, et: &str, x: f64, st: Style, fin: u16) -> Line<'static> {
+    guia(
+        Line::from(vec![
+            Span::styled(format!("{signo:<2}"), tema::apagado()),
+            Span::styled(et.to_string(), st),
+        ]),
+        crate::dominio::fmt::eur(x),
+        st,
+        fin,
+    )
+}
+
 /// Filas de una banda: la de en medio y una de aire encima y otra debajo.
 pub const ALTO_BANDA: u16 = 3;
 
@@ -326,34 +424,6 @@ pub fn fecha_larga(fecha: &str) -> String {
         Some(d) => format!("{}, {} de {}", dia_semana(fecha), d.day(), crate::dominio::fmt::MESES[d.month0() as usize]),
         None => fecha.to_string(),
     }
-}
-
-/// Ancho y alto de la cajita del próximo plazo.
-pub const CAJITA_PLAZO: (u16, u16) = (20, 6);
-
-/// La cajita de calendario del próximo plazo, arriba a la izquierda de `area` (`CAJITA_PLAZO` de ancho y alto):
-/// marco fino en MARCO; el mes y el año en negrita, en FONDO sobre el color de la sección; el día en negrita y el
-/// día de la semana en gris. `fecha`: «2027-02-01» (si no es una fecha, no pinta nada).
-pub fn cajita_plazo(f: &mut Frame, area: Rect, fecha: &str) {
-    use chrono::Datelike;
-    let Some(d) = crate::dominio::fmt::fecha(fecha) else { return };
-    let (w, h) = CAJITA_PLAZO;
-    let r = Rect { width: w.min(area.width), height: h.min(area.height), ..area };
-    let b = Block::new().borders(Borders::ALL).border_style(Style::new().fg(tema::MARCO)).style(Style::new().bg(tema::FONDO));
-    let dentro = b.inner(r);
-    f.render_widget(b, r);
-    // Centrado como en los bocetos: lo que sobra, con la mitad (por abajo) a la izquierda.
-    let centrar = |s: String, st: Style| Line::styled(format!("{}{s}", " ".repeat((dentro.width as usize).saturating_sub(s.chars().count()) / 2)), st);
-    let mes = format!("{} {}", crate::dominio::fmt::MESES[d.month0() as usize].to_uppercase(), d.year());
-    let t = vec![
-        centrar(mes, tema::pestana_activa()),
-        Line::from(""),
-        centrar(d.day().to_string(), Style::new().add_modifier(Modifier::BOLD)),
-        centrar(dia_semana(fecha).to_string(), tema::apagado()),
-    ];
-    // La fila del mes, entera del color de la sección.
-    f.buffer_mut().set_style(Rect { height: dentro.height.min(1), ..dentro }, tema::pestana_activa());
-    f.render_widget(Paragraph::new(t), dentro);
 }
 
 /// Una ventana encima de la pantalla (ayuda, editores, selector, fallos…) en `r` (normalmente
@@ -1041,19 +1111,6 @@ mod tests {
         assert!(texto(&b, 1).contains("┌ Ayuda ─"));
         assert_eq!(b[(4, 1)].fg, tema::seccion('e'));
         tema::poner_seccion('r');
-    }
-
-    /// La cajita del plazo: el mes y el año en FONDO sobre el color de la sección, el día y el día de la semana.
-    #[test]
-    fn la_cajita_del_plazo() {
-        let b = pintado(24, 8, |f| cajita_plazo(f, Rect::new(1, 1, 22, 7), "2027-02-01"));
-        let filas: Vec<String> = (0..8).map(|y| texto(&b, y)).collect();
-        assert_eq!(filas[1], " ┌──────────────────┐");
-        assert_eq!(filas[2], " │   FEBRERO 2027   │");
-        assert_eq!(filas[4], " │        1         │");
-        assert_eq!(filas[5], " │      lunes       │");
-        assert_eq!(filas[6], " └──────────────────┘");
-        assert_eq!((b[(2, 2)].fg, b[(2, 2)].bg), (tema::FONDO, tema::acento()));
     }
 
     /// Las teclas, sin botoncitos: la tecla en negrita y lo que hace en gris, con tres espacios entre una y otra.

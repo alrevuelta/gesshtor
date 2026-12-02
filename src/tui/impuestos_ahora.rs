@@ -331,7 +331,7 @@ pub fn en_dias(hoy: &str, cierra: &str) -> (String, Style) {
 
 /// Lo que sale: qué es, la cifra y su estilo. Un 303 negativo se compensa en los siguientes; solo en el 4T se puede
 /// pedir que lo devuelvan, y es a elegir: por eso ahí es «a tu favor».
-fn que_sale(cual: Cual, r: f64) -> (&'static str, String, Style) {
+pub(super) fn que_sale(cual: Cual, r: f64) -> (&'static str, String, Style) {
     if r > DIF {
         return ("a ingresar", fmt::eur(r), Style::new().fg(tema::acento()).add_modifier(Modifier::BOLD));
     }
@@ -406,7 +406,7 @@ fn marca(elegida: bool, abierta: bool) -> Span<'static> {
 }
 
 /// El nombre corto de un modelo, para su fila.
-fn corto(codigo_: &str) -> &'static str {
+pub(super) fn corto(codigo_: &str) -> &'static str {
     if codigo_ == "130" { "IRPF" } else { nombre_modelo(codigo_, true) }
 }
 
@@ -651,6 +651,10 @@ pub enum Accion {
 
 #[derive(Default)]
 pub struct Ahora {
+    /// El año, si es siempre el mismo (en Inicio, el actual); si no, el que se ve (`ctx.anio`).
+    pub fijo: Option<i32>,
+    /// Sin la sección de Autónomo: solo lo de cualquiera (la Renta y lo que tienes fuera).
+    pub solo_comunes: bool,
     clave: Option<(u64, i32, String)>,
     lista: Lista,
     sel: usize,
@@ -679,11 +683,17 @@ impl Ahora {
 
     /// Rehace la lista si han cambiado los datos, el año o el día. Devuelve true si la ha rehecho.
     pub fn preparar(&mut self, ctx: &Ctx, hoy: &str) -> bool {
-        let k = (ctx.generacion, ctx.anio, hoy.to_string());
+        let anio = self.anio(ctx);
+        let k = (ctx.generacion, anio, hoy.to_string());
         if self.clave.as_ref() == Some(&k) {
             return false;
         }
-        self.lista = lista(&ctx.datos, hoy, ctx.anio, &mut Memo::default());
+        self.lista = lista(&ctx.datos, hoy, anio, &mut Memo::default());
+        if self.solo_comunes {
+            let comun = |c: &str| matches!(c, "100" | "714" | "720" | "721");
+            self.lista.pendientes.retain(|p| comun(&p.codigo));
+            self.lista.hechas.retain(|h| comun(&h.codigo));
+        }
         // Al abrir, hasta leer los PDF no se sabe qué se presentó ni cuándo estabas de alta: lo vencido, al acabar.
         if ctx.sin_leer {
             self.lista.pendientes.retain(|p| p.cierra.as_str() >= hoy);
@@ -695,6 +705,16 @@ impl Ahora {
         self.clave = Some(k);
         self.seguir = true;
         true
+    }
+
+    fn anio(&self, ctx: &Ctx) -> i32 {
+        self.fijo.unwrap_or(ctx.anio)
+    }
+
+    /// Las filas que ocupa entera en `ancho` columnas (con lo desplegado), para darle el sitio justo.
+    pub fn alto(&self, ancho: u16, hoy: &str) -> u16 {
+        let ancho = ancho.min(ANCHO) as usize;
+        lineas(&self.lista, self.sel, self.abierta.as_ref().map(|x| (x.0, &x.1)), hoy, ancho).0.len() as u16
     }
 
     /// Las casillas de la fila `i`.
@@ -758,7 +778,7 @@ impl Ahora {
         };
         match ruta {
             Some(p) => ctx.abrir_ruta(&p),
-            None => ctx.elegir_pdf(ctx.anio),
+            None => ctx.elegir_pdf(self.anio(ctx)),
         }
     }
 
@@ -768,11 +788,12 @@ impl Ahora {
             KeyCode::Char('d') => {
                 // En lo que no tiene casillas, el trimestre en curso (o el último, en un año pasado).
                 let hoy = fmt::hoy();
+                let anio = self.anio(ctx);
                 return Accion::VerTodo(match self.lista.cual(self.sel) {
-                    Cual::Trimestre(_, a, _) if a > fmt::anio_de(&hoy) => Cual::Trimestre(Trimestral::M303, ctx.anio, 4),
+                    Cual::Trimestre(_, a, _) if a > fmt::anio_de(&hoy) => Cual::Trimestre(Trimestral::M303, anio, 4),
                     Cual::Otro => {
-                        let q = if ctx.anio == fmt::anio_de(&hoy) { fmt::trimestre_de(&hoy) } else { 4 };
-                        Cual::Trimestre(Trimestral::M303, ctx.anio, q)
+                        let q = if anio == fmt::anio_de(&hoy) { fmt::trimestre_de(&hoy) } else { 4 };
+                        Cual::Trimestre(Trimestral::M303, anio, q)
                     }
                     c => c,
                 });

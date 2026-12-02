@@ -259,8 +259,14 @@ pub fn reduccion_rentas_bajas(rentas: f64, rendimiento: f64) -> f64 {
 /// menos gastos, con la cuota de autónomo) menos la difícil justificación y la reducción por rentas bajas.
 /// Devuelve (difícil justificación, reducción, base, cuota).
 pub fn cuota_actividad(r: &Reglas, rendimiento: f64) -> (f64, f64, f64, Cuota) {
+    cuota_actividad_con(r, rendimiento, true)
+}
+
+/// Como `cuota_actividad`, con la difícil justificación o sin ella (`con_gdj`: la de estimación directa
+/// simplificada; ver `Fiscal::gdj`).
+pub fn cuota_actividad_con(r: &Reglas, rendimiento: f64, con_gdj: bool) -> (f64, f64, f64, Cuota) {
     let (pct, max) = gdj_reglas(r.anio);
-    let gdj = if rendimiento > 0.0 { r2((rendimiento * pct / 100.0).min(max)) } else { 0.0 };
+    let gdj = if rendimiento > 0.0 && con_gdj { r2((rendimiento * pct / 100.0).min(max)) } else { 0.0 };
     let neto = r2(rendimiento - gdj);
     let reduccion = reduccion_rentas_bajas(neto, neto);
     let base = r2(neto - reduccion).max(0.0);

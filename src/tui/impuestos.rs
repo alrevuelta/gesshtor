@@ -1130,6 +1130,10 @@ impl Pantalla for Impuestos {
         self.trim = None;
         self.del390 = None;
         self.ahora.olvidar();
+        // Desde Inicio, con `d`: ese trimestre (o el 390), entero.
+        if let Some(c) = ctx.ver_modelo.take() {
+            self.ver_todo(c, ctx);
+        }
     }
 
     fn dibujar(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {

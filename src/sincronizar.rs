@@ -190,9 +190,17 @@ fn seguridad_social(d: &Datos, cert: &Certificado, paso: &mut dyn FnMut(String))
     paso("Seguridad Social: tus datos de autónomo…".into());
     // Quien fue autónomo lo sigue siendo para la Seguridad Social (lo dice su área personal): si ahora no, es que la
     // página ha cambiado, y no se borra lo que se sabe de su cuota.
-    let autonomo = ss.autonomo().map_err(sin_respuesta).and_then(|v| if d.tgss.reta && !v.reta { Err(ya_no_autonomo()) } else { Ok(v) });
+    let autonomo = ss.autonomo().map_err(sin_respuesta).and_then(|(v, f)| if d.tgss.reta && !v.reta { Err(ya_no_autonomo()) } else { Ok((v, f)) });
     match autonomo {
-        Ok(v) => r.tgss = Some(v),
+        Ok((mut v, fallo)) => {
+            // Sin tu perfil (la Seguridad Social no lo enseña, o no se entiende): el de la última vez, y lo demás sí.
+            if let Some(e) = fallo.map(sin_respuesta) {
+                tgss::con_perfil_de_antes(&mut v, &d.tgss);
+                r.errores.push(format!("Seguridad Social: {}", e.mensaje));
+                r.error_tgss = Some(e);
+            }
+            r.tgss = Some(v);
+        }
         Err(e) => {
             r.errores.push(format!("Seguridad Social: {}", e.mensaje));
             r.error_tgss = Some(e);

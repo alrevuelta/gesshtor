@@ -1,5 +1,6 @@
 //! Lo que saldría en la Renta del año en curso, que aún no tiene: solo con sueldo (por tus nóminas apuntadas, como
-//! «¿Te retienen bien?»). Se ve en «Años», al abrir ese año.
+//! «¿Te retienen bien?»); se ve en «Años», al abrir ese año. Y lo que conviene apartar para el IRPF por lo que
+//! llevas ganado, también con actividad (`apartar`); se ve en Inicio.
 use super::anio::{self, Detalle};
 use super::empleo;
 use crate::dominio::Datos;
@@ -32,6 +33,77 @@ pub fn prevision(d: &Datos, y: i32, det: &Detalle) -> Prevision {
     }
 }
 
+/// Lo que te toca de IRPF por lo que llevas ganado este año, frente a lo que ya has adelantado (lo retenido en tus
+/// nóminas y por tus clientes y tus 130 presentados): lo que te falta y conviene ir apartando.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Apartar {
+    /// Lo que te falta (< 0: llevas adelantado de más).
+    pub falta: f64,
+    /// Con nómina y actividad: sin las reducciones de cada una (la app no las cruza), así que es lo más que te
+    /// tocaría.
+    pub como_mucho: bool,
+    /// El año de las reglas con que se ha calculado (si no tiene las del año, las del último que tiene).
+    pub reglas: i32,
+}
+
+/// La parte del año que ha pasado a `hoy` (1 en un año acabado). En enero, como si hubiera pasado un mes entero: con
+/// pocos días, una factura grande haría parecer el año enorme.
+fn parte_del_anio(y: i32, hoy: &str) -> f64 {
+    if fmt::anio_de(hoy) != y {
+        return 1.0;
+    }
+    let ini = format!("{y}-01-01");
+    let dias = (fmt::dias_entre(&ini, hoy) + 1) as f64;
+    let total = fmt::dias_entre(&ini, &format!("{}-01-01", y + 1)) as f64;
+    (dias / total).clamp(1.0 / 12.0, 1.0)
+}
+
+/// Lo que conviene apartar para el IRPF del año `y` a fecha de `hoy`, por lo que llevas ganado: el IRPF de todo el
+/// año si sigues así (lo de hasta hoy, llevado al año entero), en la parte del año que ha pasado, menos lo adelantado.
+/// Así el tipo es el de tu año y no el de unos pocos meses (con menos ingresos, el mínimo personal y los tramos bajos
+/// lo harían parecer menor). Solo con sueldo, lo que dice «¿Te retienen bien?» (`prevision`), en esa parte del año.
+/// Sin el ahorro, los alquileres ni tus mínimos y deducciones familiares. Nada si ese año ya tiene Renta o si no hay
+/// ingresos.
+pub fn apartar(d: &Datos, y: i32, hoy: &str) -> Option<Apartar> {
+    use crate::dominio::fmt::{r2, DIF};
+    use crate::hacienda::irpf;
+    if super::renta_de(d, y).is_some() {
+        return None;
+    }
+    let f = parte_del_anio(y, hoy);
+    let comunidad = empleo::comunidad(d, y).map_or("", |c| c.0);
+    let reglas = irpf::reglas(y, comunidad);
+    let a = irpf::irpf_acumulado(d, y, hoy);
+    let mes = if fmt::anio_de(hoy) == y { fmt::mes_de(hoy) } else { 12 };
+    let nominas: Vec<_> = d.nominas.iter().filter(|n| n.anio == y && n.mes <= mes).collect();
+    if a.ingresos.abs() <= DIF {
+        // Solo con sueldo (o nada).
+        return match prevision(d, y, &anio::detalle(d, y)) {
+            Prevision::Estimada { resultado, .. } if !nominas.is_empty() => Some(Apartar { falta: r2(resultado * f), como_mucho: false, reglas: reglas.anio }),
+            _ => None,
+        };
+    }
+    // El rendimiento de la actividad, con tu cuota de autónomo y sin la difícil justificación (va aparte, una vez).
+    let rendimiento = r2(a.ingresos - a.gastos + a.gdj);
+    let sueldo: f64 = nominas.iter().map(|n| n.dinerario + n.especie).sum();
+    let ss: f64 = nominas.iter().map(|n| n.ss).sum();
+    let (anual, como_mucho) = if nominas.is_empty() {
+        (irpf::cuota_actividad_con(&reglas, rendimiento / f, d.fiscal.gdj).3.total, false)
+    } else {
+        // Las dos cosas: todo a la escala, sin las reducciones del trabajo ni la de la actividad.
+        let act = rendimiento / f;
+        let (pct, max) = irpf::gdj_reglas(reglas.anio);
+        let gdj = if d.fiscal.gdj && act > 0.0 { (act * pct / 100.0).min(max) } else { 0.0 };
+        let base = ((sueldo - ss) / f + act - gdj).max(0.0);
+        let (estatal, autonomica) = irpf::cuota_general(&reglas, base);
+        (estatal + autonomica, true)
+    };
+    let fracc: f64 = anio::presentados130(d, y).iter().filter_map(|x| x.1).filter(|x| *x > DIF).sum();
+    let retenido: f64 = nominas.iter().map(|n| n.retenciones).sum();
+    let adelantado = retenido + fracc + a.retenciones;
+    Some(Apartar { falta: r2(anual * f - adelantado), como_mucho, reglas: reglas.anio })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,5 +124,44 @@ mod tests {
         // Con actividad de autónomo no se estima.
         d.gastos.push(Gasto { id: "g".into(), fecha: format!("{y}-01-15"), categoria: "ss".into(), base: crate::dominio::Num::de(300.0), ..Default::default() });
         assert!(matches!(prev(&d), Prevision::NoSe(t) if t.starts_with("Con actividad de autónomo")), "{:?}", prev(&d));
+    }
+
+    /// Con lo mismo cada mes, lo que conviene apartar crece con el año: el 31 de diciembre, justo el IRPF del año (el
+    /// de la calculadora) menos lo adelantado; a finales de marzo, en torno a la cuarta parte (como si el año acabara
+    /// entonces sería mucho menos: el mínimo personal y los tramos bajos se lo comerían). Con nómina y actividad, «como
+    /// mucho». Con Renta, nada.
+    #[test]
+    fn apartar_crece_con_el_anio() {
+        use crate::dominio::{Factura, Linea, Num};
+        use crate::informe::Renta;
+        use crate::hacienda::irpf;
+        let mut d = Datos::default();
+        d.fiscal.gdj = true;
+        let facturas = |d: &mut Datos, retencion: f64| {
+            d.facturas.clear();
+            for mes in 1..=12 {
+                let linea = Linea { concepto: "x".into(), cantidad: Num::de(1.0), precio: Num::de(3000.0), iva: Num::de(21.0) };
+                d.facturas.push(crate::dominio::Factura { estado: "emitida".into(), numero: format!("F-{mes}"), fecha: format!("2025-{mes:02}-15"), operacion: "nacional".into(), lineas: vec![linea], retencion: Num::de(retencion), ..Factura::default() });
+            }
+        };
+        facturas(&mut d, 0.0);
+        let falta = |d: &Datos, hoy: &str| apartar(d, 2025, hoy).unwrap().falta;
+        let reglas = irpf::reglas(2025, "");
+        let anual = irpf::cuota_actividad_con(&reglas, 36000.0, true).3.total;
+        assert!((falta(&d, "2025-12-31") - anual).abs() < 0.01, "{} {anual}", falta(&d, "2025-12-31"));
+        let marzo = falta(&d, "2025-03-31");
+        let si_acabara = irpf::cuota_actividad_con(&reglas, 9000.0, true).3.total;
+        assert!(marzo > 0.2 * anual && marzo < 0.3 * anual && marzo > 3.0 * si_acabara, "{marzo} {anual} {si_acabara}");
+        assert!(!apartar(&d, 2025, "2025-03-31").unwrap().como_mucho);
+        // Lo que te retienen tus clientes ya está adelantado.
+        facturas(&mut d, 15.0);
+        assert!((falta(&d, "2025-12-31") - (anual - 5400.0)).abs() < 0.01);
+        // Con nómina también: lo más que te tocaría.
+        d.nominas.push(Nomina { id: "n".into(), anio: 2025, mes: 1, empresa: "Una".into(), dinerario: 2000.0, ss: 130.0, retenciones: 200.0, ..Default::default() });
+        let x = apartar(&d, 2025, "2025-12-31").unwrap();
+        assert!(x.como_mucho && x.falta > anual - 5400.0, "con más ingresos, falta más: {x:?}");
+        // Con la Renta de ese año, ya no hace falta.
+        d.lecturas.rentas.insert(2025, Renta::default());
+        assert!(apartar(&d, 2025, "2025-12-31").is_none());
     }
 }

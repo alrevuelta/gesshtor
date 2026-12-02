@@ -115,7 +115,10 @@ fn json(args: &[String]) -> Result<bool, String> {
             let informe = |e: gesshtor::dominio::fallo::Error| gesshtor::dominio::fallo::informes([&e], &nombres);
             eprintln!("Trayendo lo de la Seguridad Social con el certificado de {}…", cert.saludo());
             let ss = gesshtor::tgss::SeguridadSocial::entrar(&cert).map_err(informe)?;
-            let mut t = ss.autonomo().map_err(informe)?;
+            let (mut t, fallo) = ss.autonomo().map_err(informe)?;
+            if let Some(e) = fallo {
+                eprintln!("{}", informe(e));
+            }
             let meses = gesshtor::tgss::meses_a_consultar(&Datos::default(), &gesshtor::tgss::ahora());
             let (m, _) = ss.nominas(&meses).map_err(informe)?;
             t.nomina.meses = m;

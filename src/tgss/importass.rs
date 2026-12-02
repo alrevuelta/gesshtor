@@ -265,6 +265,17 @@ pub fn leer_perfil(t: &str) -> Result<Perfil, Error> {
         }
     }
     if !con_alta {
+        // La página está, pero en vez de tus datos la Seguridad Social pone un aviso suyo: es cosa suya, no un cambio.
+        if let Some(aviso) = aviso_de_la_ss(t).map(|a| a.trim_end_matches('.').to_string()) {
+            return Err(Error::formato(
+                "TGSS_PERFIL_NO_DISPONIBLE",
+                D,
+                format!("La Seguridad Social no enseña ahora tus datos de autónomo: dice «{aviso}». Es cosa suya; se vuelve a mirar al traer lo último (mientras, se queda lo de la última vez)."),
+            )
+            .esperado("una tarjeta <dl> con «Fecha alta como autónomo»")
+            .encontrado(format!("en su lugar, un aviso de la Seguridad Social: «{aviso}»"))
+            .reproducir("S en la app más tarde (o gesshtor --certificado <tu .p12> --sincronizar)"));
+        }
         let etiquetas: Vec<String> = tarjetas(t).into_iter().flat_map(|(_, p)| p.into_iter().map(|(k, _)| k)).collect();
         let e = mal("TGSS_PERFIL_SIN_ALTA", D, "No encuentro tu fecha de alta como autónomo en la página de la Seguridad Social.", t, "una tarjeta <dl> con «Fecha alta como autónomo»");
         return Err(Error { encontrado: format!("etiquetas <dt> de la página: {}; {}", if etiquetas.is_empty() { "ninguna".into() } else { etiquetas.join(", ") }, e.encontrado), ..e });
@@ -273,6 +284,13 @@ pub fn leer_perfil(t: &str) -> Result<Perfil, Error> {
         p.cotizacion.ultima_cuota_mes = mes;
     }
     Ok(p)
+}
+
+/// Lo que dice la Seguridad Social en un aviso de la página, en vez de los datos («En estos momentos no podemos
+/// mostrar información.»): el texto del primer aviso de advertencia o de error (`ss-notification--warning`,
+/// `ss-notification--error`). Los de otro tipo (el de una regularización pendiente, de éxito) no cuentan.
+pub fn aviso_de_la_ss(t: &str) -> Option<String> {
+    ["ss-notification--warning", "ss-notification--error"].iter().find_map(|c| contenido(t, c, "</div>").map(html::limpio).filter(|s| !s.is_empty()))
 }
 
 /// `CNAE\s*(\d+)`: el código.

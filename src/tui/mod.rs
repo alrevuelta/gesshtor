@@ -74,6 +74,8 @@ pub struct Ctx {
     pub leyendo: Option<(usize, usize)>,
     /// Una pantalla pide ir a otra (por su título); la app va al terminar de atender la tecla.
     pub ir_a: Option<&'static str>,
+    /// Con `ir_a` a Modelos: el trimestre o el 390 que abrir entero al llegar (`d` desde Inicio).
+    pub ver_modelo: Option<impuestos_ahora::Cual>,
     /// Una pantalla pide elegir uno de los PDF de un año (no tiene uno concreto que abrir).
     pub pdfs_de: Option<i32>,
     /// Cuántos modelos hay fuera de plazo y sin presentar: se avisa en rojo en el menú, en su pestaña y en Inicio.
@@ -96,7 +98,7 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new(datos: Datos, dir: PathBuf) -> Self {
-        Ctx { datos, dir, anio: fmt::anio_actual(), aviso: None, generacion: 0, leyendo: None, ir_a: None, pdfs_de: None, vencidos: 0, sin_leer: false, certificado: None, sincronizando: None, sincronizado: None, copia_hecha: false, sin_disco: false, _candado: None }
+        Ctx { datos, dir, anio: fmt::anio_actual(), aviso: None, generacion: 0, leyendo: None, ir_a: None, ver_modelo: None, pdfs_de: None, vencidos: 0, sin_leer: false, certificado: None, sincronizando: None, sincronizado: None, copia_hecha: false, sin_disco: false, _candado: None }
     }
 
     /// Abre la carpeta de una persona: sus datos y el candado (una sola ventana por carpeta).
@@ -728,9 +730,9 @@ impl App {
     }
 
     /// Cómo va lo de traer lo último de Hacienda y la Seguridad Social: «● al día · 22:10» (el ● en BIEN),
-    /// «● Actualizando… <paso>» (en el color de la sección), «● con errores · 22:10» (en AVISO) o «○ sin
-    /// actualizar» (en gris). Cabe en `max` columnas (el paso se corta). La hora: «22:10», «ayer 22:10» o «24 oct».
-    fn estado(&self, max: usize) -> Vec<Span<'static>> {
+    /// «● actualizando…» (en el color de la sección; el paso va en la fila de los avisos, abajo), «● con errores ·
+    /// 22:10» (en AVISO) o «○ sin actualizar» (en gris). La hora: «22:10», «ayer 22:10» o «24 oct».
+    fn estado(&self) -> Vec<Span<'static>> {
         let hora = |c: &str| {
             let (dia, h) = (c.get(..10).unwrap_or_default(), c.get(11..16).unwrap_or_default());
             match fmt::dias_entre(dia, &fmt::hoy()) {
@@ -741,10 +743,7 @@ impl App {
         };
         let gris = tema::apagado();
         match (&self.ctx.sincronizando, &self.ctx.sincronizado) {
-            (Some(p), _) => {
-                let ac = Style::new().fg(tema::acento());
-                vec![Span::styled("● Actualizando… ", ac), Span::styled(cortar(p, max.saturating_sub(16)), gris)]
-            }
+            (Some(_), _) => vec![Span::styled("● actualizando…", Style::new().fg(tema::acento()))],
             (None, Some((c, _, errores))) if !errores.is_empty() => {
                 let aviso = Style::new().fg(tema::AVISO);
                 vec![Span::styled("● con errores", aviso), Span::styled(format!(" · {}", hora(c)), gris)]
@@ -869,7 +868,7 @@ impl App {
         let raya = Line::styled("▀".repeat(largo as usize), Style::new().fg(tema::acento()));
         f.render_widget(Paragraph::new(raya), Rect { x: x0 + ini, width: largo, ..fila(2) }.intersection(area));
         let libre = (ancho as usize).saturating_sub((ini + largo) as usize + 5);
-        let estado = self.estado(libre);
+        let estado = self.estado();
         let larga = widgets::fecha_larga(&fmt::hoy());
         let corta = larga.split_once(", ").map_or(larga.clone(), |(_, x)| x.to_string());
         let gris = tema::apagado();
@@ -918,7 +917,7 @@ impl App {
         }
         let libre = (ancho as usize).saturating_sub(Line::from(l1.clone()).width() + 3);
         f.render_widget(Paragraph::new(Line::from(l1)), fila(1));
-        let estado = Line::from(self.estado(libre));
+        let estado = Line::from(self.estado());
         if estado.width() <= libre {
             f.render_widget(Paragraph::new(estado.right_aligned()), fila(1));
         }
@@ -1431,15 +1430,19 @@ mod tests {
         let fila = |a: &mut App, w: u16, h: u16, k: usize| pantalla(a, w, h).lines().nth(h as usize - k).unwrap().trim_end().to_string();
         let pie = |a: &mut App, w: u16, h: u16| fila(a, w, h, 2);
         let mut a = app();
-        // Con sitio de sobra (Inicio tiene una sola tecla), todo entero, en una fila.
+        // Con sitio de sobra, todo entero, en una fila: lo de navegar, las de Inicio (las de su lista de modelos) y
+        // las de siempre.
+        let p = pie(&mut a, 160, 36);
+        assert_eq!(p, format!("    r a u sección   1 2 3 pestaña     ↑↓ elegir   Enter casillas   d ver todo   o PDF{}G cambiar gestor   S traer lo último     ? ayuda   q salir", " ".repeat(13)));
+        assert!(fila(&mut a, 160, 36, 3).trim().is_empty());
+        // Más estrecho, primero las de la pantalla: lo de navegar ya está en el menú.
         let p = pie(&mut a, 120, 36);
-        assert_eq!(p, format!("    r a u sección   1 2 3 pestaña     Tab más{}G cambiar gestor   S traer lo último     ? ayuda   q salir", " ".repeat(13)));
-        assert!(fila(&mut a, 120, 36, 3).trim().is_empty());
-        // Más estrecho, sin las palabras de navegar.
+        assert!(p.starts_with("    ↑↓ elegir   Enter casillas   d ver todo   o PDF") && p.ends_with("G cambiar gestor   S traer lo último     ? ayuda   q salir") && !p.contains("r a u"), "{p}");
         let p = pie(&mut a, 100, 30);
-        assert!(p.starts_with("    r a u   1 2 3     Tab más") && p.ends_with("G cambiar gestor   S traer lo último     ? ayuda   q salir"), "{p}");
-        // Sin carril, sin la G.
-        assert!(pie(&mut a, 80, 24).ends_with("    S traer lo último     ? ayuda   q salir"));
+        assert!(p.ends_with("G gestor   S traer     ? ayuda   q salir"), "{p}");
+        // Sin carril, sin la G, en dos filas.
+        let p = [fila(&mut a, 80, 24, 3), pie(&mut a, 80, 24)];
+        assert!(p[0].contains("S traer lo último") && p[1].ends_with("q salir") && !p.iter().any(|l| l.contains("G ")), "{p:?}");
         // En Facturas no caben en una: en dos, en columnas, con lo de navegar delante y lo de siempre a la derecha.
         ir(&mut a, "Facturas");
         assert_eq!(

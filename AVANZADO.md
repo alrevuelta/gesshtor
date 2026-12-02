@@ -32,9 +32,18 @@ privada se queda en memoria mientras la app está abierta.
   y apagadas por defecto: si activas la conexión con DEGIRO en Patrimonio, habla con `trader.degiro.nl`; y si
   enciendes que Claude clasifique los documentos que arrastras (ver abajo), esos documentos, y solo esos, van a
   Anthropic.
-- La pantalla **Inicio** te saluda y resume: tu certificado y cuándo caduca, si ahora trabajas por cuenta ajena,
-  por tu cuenta o las dos cosas, tu última nómina, tu alta, actividad y cuota de autónomo, lo último presentado y
-  el próximo plazo.
+- La pantalla **Inicio**, en una columna: lo que hay por presentar y lo presentado del año, igual que en Autónomo ›
+  Modelos (Enter, sus casillas; `d`, el trimestre entero; `o`, su PDF); cómo va tu año hasta hoy, en escalones como
+  en Utilidades (lo que entró, − a dónde fue, = lo que te queda), lo que conviene apartar de ello para tu IRPF y
+  cuánto pagas en impuestos y cotizaciones; y, en gris, tu certificado, tu alta de autónomo con su IAE (el de tu
+  última Renta; si no, el CNAE de la Seguridad Social) y tu empresa. Lo que no se ha podido traer y tu certificado
+  si caduca en menos de 60 días, arriba.
+- **Lo que conviene apartar para el IRPF** (`informe::prevision::apartar`): el IRPF de todo el año si sigues así (lo
+  de hasta hoy, llevado al año entero), en la parte del año que ha pasado, menos lo adelantado (lo retenido en tus
+  nóminas y por tus clientes y tus 130 presentados). Así el tipo es el de tu año, no el de unos meses. Con las reglas
+  del último año que tiene la app (en 2026, las de 2025); sin el ahorro, los alquileres ni tus mínimos y deducciones
+  familiares. Con nómina y actividad, sin las reducciones de cada una: «como mucho». Solo con nómina, lo de «¿Te
+  retienen bien?», en la parte del año que ha pasado.
 
 ## Arrastrar documentos (opcional)
 
@@ -73,13 +82,13 @@ PANEL_CLASIFICAR=api ANTHROPIC_API_KEY=sk-ant-… gesshtor --certificado …   #
 A la izquierda, el nombre y las secciones (arriba si la terminal es estrecha); arriba, las pestañas de la sección
 (`1`, `2`, `3`) y, a su lado, el año que ves («‹ 2026 ›»), que se cambia con `-` y `+` (no sale donde no cuenta:
 Inicio, tus clientes, la calculadora y Declaraciones con todos los años); a la derecha, tu nombre, la fecha y si está
-al día. Abajo, las teclas de la pantalla. Los colores, uno por sección, están todos en `tui::widgets::tema`. Las
+al día («● actualizando…» mientras trae lo último; por dónde va, en la fila de abajo). Abajo, las teclas de la pantalla. Los colores, uno por sección, están todos en `tui::widgets::tema`. Las
 secciones salen si te tocan: Empleo si tienes o tuviste nómina, Autónomo si lo eres o lo fuiste. Patrimonio está,
 por ahora, fuera del menú (comentada en `tui::menu`); lo de abajo sobre ella vale para cuando vuelva.
 
 | Sección | Entradas |
 |---|---|
-| **Resumen** | Inicio (el saludo, cómo va el año y cuánto falta para el próximo plazo, y en tarjetas lo esencial) · Años (uno por fila, el último el que está en curso: lo que ganaste por partes, lo que pagaste, lo que te quedó y lo que salió en tu Renta; Enter abre uno entero: el resumen de su Renta (modelo 100; `o` abre el PDF), cada fuente paso a paso con de dónde sale cada cifra (de lo que pagó tu empresa por ti a lo que te llegó, con la Seguridad Social por conceptos; de lo facturado a lo que te quedó), el % que se llevó el Estado, tu IRPF y cómo lo pagaste, y la Renta casilla a casilla; el año en curso, hasta hoy y con lo que saldría en tu Renta) · Declaraciones (todo lo presentado en Hacienda, de cualquier modelo, con sus casillas y su PDF) |
+| **Resumen** | Inicio (lo que hay por presentar, como en Modelos; la cuenta del año hasta hoy, con lo que conviene apartar para el IRPF; y unas líneas de ti) · Años (uno por fila, el último el que está en curso: lo que ganaste por partes, lo que pagaste, lo que te quedó y lo que salió en tu Renta; Enter abre uno entero: el resumen de su Renta (modelo 100; `o` abre el PDF), cada fuente paso a paso con de dónde sale cada cifra (de lo que pagó tu empresa por ti a lo que te llegó, con la Seguridad Social por conceptos; de lo facturado a lo que te quedó), el % que se llevó el Estado, tu IRPF y cómo lo pagaste, y la Renta casilla a casilla; el año en curso, hasta hoy y con lo que saldría en tu Renta) · Declaraciones (todo lo presentado en Hacienda, de cualquier modelo, con sus casillas y su PDF: el nombre del PDF es un enlace, que se abre con Cmd+clic, o Ctrl+clic, en los terminales que los entienden, como iTerm2; si no, con `o`; la que corrigió una posterior, en gris) |
 | **Empleo** | Sueldo (el año, si te retienen bien y mes a mes; Enter abre un mes con lo cotizado concepto a concepto) · Nóminas (donde se apuntan, una por mes, en cualquier año) |
 | **Autónomo** | Facturas (por trimestres con ← →, como Gastos; con `C`, tus clientes: se abren con el de la factura elegida, y ahí se cambian, se añaden y se borran; se guardan solos al emitir, o al crearlos en el editor de la factura) · Gastos (con tus recibos de autónomo de la Seguridad Social, que entran solos como «Cuota de autónomos» y cuentan en el 130 y la Renta; filtrando por esa categoría, arriba sale lo de tus cuotas: la cuota y la base, la base próxima, los meses sin recibo y la regularización; Enter abre un recibo con su desglose) · Modelos (dos secciones: lo que hay que presentar en los próximos 4 meses, cada modelo con su fecha y los días que quedan, y lo ya presentado frente a tus datos; Enter despliega en su sitio las casillas a rellenar y `d` abre su trimestre entero o el 390; si hay facturas, gastos o cuotas de un periodo sin nada presentado y estabas de alta en Hacienda según tus 036, sale vencido en rojo aquí, en el menú y en Inicio) |
 | **Patrimonio** (lo que tienes y lo que te da; hoy, tu ahorro y lo que tienes fuera; los alquileres vendrán aquí) | Este año (con lo traído de tu bróker, `b`: lo que has ganado o perdido con lo que has vendido, tus dividendos e intereses con lo retenido y lo que te tocaría pagar con la escala del ahorro, paso a paso; venta a venta y cobro a cobro) · Declarado (lo del ahorro de cada Renta: intereses, dividendos, ganancias y pérdidas, también de criptomonedas, la base del ahorro y lo que pagaste por ella) · Modelo 720 (lo que tenías fuera de España a 31 de diciembre por bloque y por país, si te toca presentar el 720 o el 721 y si consta presentado) |

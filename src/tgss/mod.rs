@@ -48,6 +48,15 @@ pub struct SeguridadSocial {
     personal: Pagina,
 }
 
+/// Lo de tu perfil de autónomo de la última vez (alta, actividades, mutua y cotización), para cuando esta vez no se
+/// ha podido leer: así no se borra.
+pub fn con_perfil_de_antes(nuevo: &mut Tgss, antes: &Tgss) {
+    nuevo.alta = antes.alta.clone();
+    nuevo.actividades = antes.actividades.clone();
+    nuevo.mutua = antes.mutua.clone();
+    nuevo.cotizacion = antes.cotizacion.clone();
+}
+
 impl SeguridadSocial {
     /// Entra con tu certificado (la opción «DNIe o certificado»). Error si no lo acepta. Al entrar se suele llegar
     /// ya a tu área personal; si no, se pide.
@@ -120,15 +129,21 @@ impl SeguridadSocial {
         Ok(importass::juntar_regularizaciones(lista, detalles))
     }
 
-    /// Todo lo de autónomo junto (sin las nóminas), como se guarda en `fuentes/tgss.json`.
-    pub fn autonomo(&self) -> Result<Tgss, Error> {
+    /// Todo lo de autónomo junto (sin las nóminas), como se guarda en `fuentes/tgss.json`. Si no se ha podido leer
+    /// tu perfil (alta, actividades, cotización, mutua), lo demás se trae igual: va vacío y, aparte, su fallo (quien lo
+    /// guarda pone lo de la última vez: `con_perfil_de_antes`).
+    pub fn autonomo(&self) -> Result<(Tgss, Option<Error>), Error> {
         if !self.es_autonomo()? {
-            return Ok(Tgss { reta: false, consultado: ahora(), ..Default::default() });
+            return Ok((Tgss { reta: false, consultado: ahora(), ..Default::default() }, None));
         }
-        let perfil = self.perfil()?;
+        let perfil = self.perfil();
         let recibos = self.recibos()?;
         let regularizaciones = self.regularizaciones()?;
-        Ok(Tgss {
+        let (perfil, fallo) = match perfil {
+            Ok(p) => (p, None),
+            Err(e) => (Perfil::default(), Some(e)),
+        };
+        let t = Tgss {
             reta: true,
             alta: perfil.alta,
             actividades: perfil.actividades,
@@ -138,7 +153,8 @@ impl SeguridadSocial {
             regularizaciones,
             consultado: ahora(),
             nomina: Default::default(),
-        })
+        };
+        Ok((t, fallo))
     }
 
     /// Lo cotizado por tus nóminas en esos meses («2025-12»): mes → liquidaciones, y los meses que la Seguridad
@@ -320,4 +336,20 @@ pub fn meses_a_consultar(d: &Datos, hoy: &str) -> Vec<String> {
     }
     out.truncate(MAX_MESES);
     out
+}
+
+#[cfg(test)]
+mod perfil_de_antes {
+    use super::*;
+    use crate::dominio::tgss::{Alta, Cotizacion};
+
+    /// Sin el perfil esta vez: el de la última vez (alta, cotización…), con los recibos nuevos.
+    #[test]
+    fn se_queda_el_de_antes() {
+        let antes = Tgss { reta: true, alta: Alta { fecha: "2023-03-01".into(), ..Default::default() }, cotizacion: Cotizacion { base: Some(1150.0), ..Default::default() }, ..Default::default() };
+        let recibo = crate::dominio::tgss::Recibo { periodo: "2026-11".into(), ..Default::default() };
+        let mut nuevo = Tgss { reta: true, recibos: vec![recibo.clone()], ..Default::default() };
+        con_perfil_de_antes(&mut nuevo, &antes);
+        assert_eq!((nuevo.alta.fecha.as_str(), nuevo.cotizacion.base, nuevo.recibos.len()), ("2023-03-01", Some(1150.0), 1));
+    }
 }
