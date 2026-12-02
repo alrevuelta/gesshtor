@@ -42,7 +42,8 @@ pub fn renta_pendiente(d: &Datos, anio: i32) -> Option<String> {
 }
 
 /// ¿Se puede apuntar cosas en ese año (nóminas, facturas, gastos)? El año en curso, y el anterior mientras no
-/// tenga Renta. Los demás son de solo lectura: se ven con lo que dicen Hacienda y la Seguridad Social.
+/// tenga Renta. Los demás se ven con lo que dicen Hacienda y la Seguridad Social; en ellos solo entran los gastos y
+/// las facturas ya emitidas que arrastras, para compararlos con lo presentado (ver `tui::documentos`).
 pub fn editable(d: &Datos, anio: i32) -> bool {
     let hoy = anio_actual();
     anio == hoy || (anio == hoy - 1 && renta_de(d, anio).is_none())

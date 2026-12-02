@@ -42,8 +42,10 @@ Si sueltas en el terminal PDF o fotos (JPG, PNG, GIF, WebP) —uno o varios a la
 es una **nómina**, un **gasto** o un **ingreso**, saca sus datos y la app te enseña lo que ha entendido: con `Enter`
 va a su sitio (Empleo › Nóminas, Autónomo › Gastos o Autónomo › Facturas) con una copia del documento en
 `documentos/`; con `Esc`, se descarta. Después se cambia en su pestaña como cualquier otro apunte. Lo que no se ha
-podido leer, lo que no cuadra, lo que ya habías metido (el mismo fichero, o uno igual) y lo de un año cerrado se
-dice y no se guarda.
+podido leer, lo que no cuadra, lo que ya habías metido (el mismo fichero, o uno igual) y un borrador de un año
+cerrado (ahí ya no se emite) se dice y no se guarda. Los gastos y las facturas que ya emitiste de un año cerrado sí
+entran: así, si has perdido tu contabilidad, la rehaces y en Impuestos se compara trimestre a trimestre con lo que
+presentaste.
 
 Viene **apagado**, porque necesita Claude. Se enciende al abrir la app con una variable:
 
@@ -88,8 +90,11 @@ Hacienda, y al abrirlos se dice qué es aproximado y de dónde sale.
 
 Dos modos, según el año elegido con `-` `+`:
 
-- **Años cerrados** (con Renta): solo lectura, con lo que dicen tu Renta, lo presentado y la Seguridad Social.
-  Las nóminas sí se pueden apuntar, para ver el sueldo mes a mes.
+- **Años cerrados** (con Renta): se ven con lo que dicen tu Renta, lo presentado y la Seguridad Social. A mano no
+  se apuntan facturas ni gastos, pero sí entran los que arrastras (gastos y facturas ya emitidas), para compararlos
+  con lo presentado; un gasto mal cargado se borra con `d`. Si falta el año anterior, el 130 no sale vencido
+  cuando el 70 % o más de lo del trimestre lleva retención: seguramente no tocaba. Las nóminas sí se pueden apuntar,
+  para ver el sueldo mes a mes.
 - **Año en curso** (y el anterior mientras no tenga Renta): además puedes apuntar facturas y gastos.
 
 «¿Te retienen bien?» (en Sueldo; en Años, al abrir el año en curso, lo que saldría en tu Renta si solo tienes

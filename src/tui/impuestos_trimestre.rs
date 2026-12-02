@@ -176,6 +176,17 @@ pub fn plazo(anio: i32, q: u32) -> Plazo {
     v.swap_remove(q.clamp(1, 4) as usize - 1)
 }
 
+/// ¿Se libra del 130 ese trimestre? Como `modelo_130::se_libra` y, en un año cerrado sin datos del anterior (rehecho
+/// arrastrando sus documentos; el de `PRIMER_ANIO` nunca los tiene), por el propio trimestre: ahí lo que se busca
+/// es lo que se olvidó presentar, y sin el año anterior no se sabe; que no salga vencido lo que seguramente no tocaba.
+fn libre_130(d: &Datos, anio: i32, q: u32) -> bool {
+    if modelo_130::se_libra(d, anio, q) {
+        return true;
+    }
+    let auto = !matches!(d.fiscal.exento130.as_str(), "si" | "no");
+    auto && crate::informe::autonomo::cerrado(d, anio) && modelo_130::exento(d, anio, q).sugerido == Some(true)
+}
+
 /// El estado del 303 o el 130 de un trimestre, a fecha de `hoy`.
 pub fn estado_modelo(d: &Datos, hoy: &str, anio: i32, q: u32, modelo: Trimestral) -> Estado {
     let q = q.clamp(1, 4);
@@ -191,7 +202,7 @@ pub fn estado_modelo(d: &Datos, hoy: &str, anio: i32, q: u32, modelo: Trimestral
         presentado: pres.as_deref(),
         alta: d.fechas_actividad().0,
         baja: d.fechas_actividad().1,
-        exento: modelo == Trimestral::M130 && pres.is_none() && modelo_130::se_libra(d, anio, q),
+        exento: modelo == Trimestral::M130 && pres.is_none() && libre_130(d, anio, q),
         actividad: hay_actividad(d, &ini, &fin),
     }
     .estado();

@@ -725,7 +725,7 @@ impl Facturas {
                 if self.q > 0 {
                     format!("No hay facturas en el {}T de {}.{}", self.q, ctx.anio, if self.cerrado { "" } else { " Pulsa n para crear una." })
                 } else if self.cerrado {
-                    format!("No hay facturas de {} en la app. Es un año cerrado: se ve en Resumen › Años, con tu Renta.", ctx.anio)
+                    format!("No hay facturas de {} en la app. Es un año cerrado: se ve en Resumen › Años, con tu Renta. Si arrastras las que emitiste, se comparan con lo presentado.", ctx.anio)
                 } else {
                     format!("Todavía no hay facturas en {}. Pulsa n para crear la primera.", ctx.anio)
                 }

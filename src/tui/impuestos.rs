@@ -1288,6 +1288,40 @@ mod tests {
         assert!(v[0].to_string().contains("IVA · modelo 303") && v[0].to_string().contains("IRPF · modelo 130"), "{}", v[0]);
     }
 
+    /// Un año cerrado con su 303 y su 130 leídos: sin facturas en la app, solo lo presentado; con la que arrastras
+    /// (guardada como lo hace la ventana de documentos), tus datos al lado de lo presentado, y si cuadra.
+    #[test]
+    fn un_anio_cerrado_se_compara_con_lo_arrastrado() {
+        use crate::clasificar::{self, Apunte, Entendido};
+        use crate::dominio::{Factura, FormularioLeido, Linea, Num};
+        let y = fmt::anio_actual() - 3;
+        let linea = Linea { concepto: "x".into(), cantidad: Num::de(1.0), precio: Num::de(1000.0), iva: Num::de(21.0) };
+        let f = Factura { id: "f-vieja".into(), estado: "emitida".into(), numero: format!("{y}-004"), fecha: format!("{y}-05-10"), operacion: "nacional".into(), lineas: vec![linea], retencion: Num::de(15.0), ..Default::default() };
+        let mut d = Datos::default();
+        let mut con = d.clone();
+        con.facturas.push(f.clone());
+        for m in [Trimestral::M303, Trimestral::M130] {
+            let c = m.calcular(&con, y, 2, &mut Memo::default());
+            d.lecturas.formularios.insert(format!("{y}-2T-{}", m.modelo().codigo()), FormularioLeido { casillas: c, ..Default::default() });
+        }
+        let documento_de = |d: &Datos| {
+            let app = super::super::prueba::app_con(d.clone(), std::path::Path::new("."));
+            let mut memo = Memo::default();
+            let nuevo = |m, memo: &mut Memo| Modelo::nuevo(&app.ctx, &fmt::hoy(), y, 2, m, memo);
+            let t = DelTrimestre { clave: clave(&app.ctx, 2), m303: nuevo(Trimestral::M303, &mut memo), m130: nuevo(Trimestral::M130, &mut memo) };
+            assert!(t.m303.cerrado);
+            let solo = (t.m303.solo_presentado(), t.m130.solo_presentado());
+            (solo, documento(&t, d, 74, false).iter().map(|l| l.to_string() + "\n").collect::<String>())
+        };
+        let (solo, texto) = documento_de(&d);
+        assert_eq!(solo, (true, true));
+        assert!(!texto.contains("tú pones"), "{texto}");
+        clasificar::guardar(&mut d, Entendido { apunte: Apunte::Ingreso(f), que: "factura".into(), moneda: None, avisos: vec![] }, String::new());
+        let (solo, texto) = documento_de(&d);
+        assert_eq!(solo, (false, false));
+        assert!(texto.contains("tú pones") && texto.contains("presentó") && texto.matches("CUADRA").count() == 2, "{texto}");
+    }
+
     /// A 120 columnas, con el carril, el contenido tiene `ANCHO_DOBLE`: el 303 y el 130 de un trimestre, uno al lado
     /// del otro; a 100, uno debajo del otro.
     #[test]

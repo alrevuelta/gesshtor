@@ -45,7 +45,7 @@ pub struct Gastos {
     ancho: Option<u16>,
     filas: usize,
     anio: i32,
-    /// El año que se ve está cerrado: solo se miran (del último dibujo, para los atajos).
+    /// El año que se ve está cerrado: se miran y se borran, pero no se apuntan (del último dibujo, para los atajos).
     cerrado: bool,
 }
 
@@ -553,10 +553,11 @@ impl Gastos {
         if matches!(k.code, KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End) {
             self.desplaza = 0;
         }
-        // Un año cerrado se mira (Enter abre la ficha), pero no se apuntan, cambian, duplican ni borran gastos.
+        // Un año cerrado se mira (Enter abre la ficha), pero no se apuntan, cambian ni duplican gastos. Sí se borran:
+        // los que arrastras para compararlos con lo presentado, si alguno sobra o está mal leído.
         if autonomo::cerrado(&ctx.datos, ctx.anio) {
             match k.code {
-                KeyCode::Char('n' | 'd' | 'D') | KeyCode::Delete => {
+                KeyCode::Char('n' | 'D') => {
                     ctx.error(autonomo::aviso_cerrado(ctx.anio));
                     return true;
                 }
@@ -734,7 +735,7 @@ impl Gastos {
             } else {
                 format!("Todavía no hay gastos en {}.", ctx.anio)
             };
-            let pie = if self.cerrado { "Es un año cerrado: se ve en Resumen › Años, con tu Renta." } else { "Pulsa n para añadir uno." };
+            let pie = if self.cerrado { "Es un año cerrado: se ve en Resumen › Años, con tu Renta. Si arrastras sus gastos, se comparan con lo presentado." } else { "Pulsa n para añadir uno." };
             f.render_widget(Paragraph::new(Line::styled(format!("{txt} {pie}"), tema::apagado())).wrap(Wrap { trim: false }), area);
             return;
         }
@@ -971,7 +972,7 @@ impl Pantalla for Gastos {
             Modo::Form(e) => e.atajos(),
             Modo::Categoria(_) => vec![("↑↓", "elegir"), ("Enter", "filtrar"), ("Esc", "cancelar")],
             Modo::Borrar(..) => vec![("Enter/s", "sí"), ("Esc/n", "no")],
-            Modo::Ficha if self.cerrado => vec![("Esc", "volver"), ("↑↓", "otro gasto"), ("PgUp PgDn", "desplazar"), ("o", "documento")],
+            Modo::Ficha if self.cerrado => vec![("Esc", "volver"), ("↑↓", "otro gasto"), ("PgUp PgDn", "desplazar"), ("o", "documento"), ("d", "borrar")],
             Modo::Ficha => vec![("Esc", "volver"), ("↑↓", "otro gasto"), ("PgUp PgDn", "desplazar"), ("Enter", "editar"), ("D", "duplicar"), ("d", "borrar"), ("o", "documento")],
             Modo::Lista if self.cerrado && !self.buscando => {
                 // Las de filtrar, pronto: abajo se recortan por el final y arriba ya no se repiten.
@@ -979,7 +980,7 @@ impl Pantalla for Gastos {
                 if self.hay_filtros() {
                     v.push(("Esc", "sin filtros"));
                 }
-                v.push(("o", "documento"));
+                v.extend([("o", "documento"), ("d", "borrar")]);
                 v
             }
             Modo::Lista if self.buscando => vec![("Enter", "aceptar"), ("Esc", "quitar la búsqueda"), ("↑↓", "mover")],
@@ -1003,6 +1004,27 @@ mod tests {
     use super::super::prueba::{app_con, cargar, caso, ir, pantalla, teclas};
     use crate::dominio::fmt::{self, anio_actual};
     use crate::dominio::{Gasto, Num};
+
+    /// En un año cerrado no se apuntan ni duplican gastos, pero uno que sobra (arrastrado para compararlo con lo
+    /// presentado) se borra con d.
+    #[test]
+    fn en_un_anio_cerrado_se_borran() {
+        let dir = caso("a-de-todo");
+        let mut d = cargar(&dir);
+        let viejo = format!("{}-03-01", crate::dominio::PRIMER_ANIO);
+        d.gastos.push(Gasto { id: "g-viejo".into(), proveedor: "Papelería Antigua".into(), concepto: "Folios".into(), categoria: "material".into(), origen: "es".into(), base: Num::de(50.0), iva_tipo: Num::de(21.0), fecha: viejo, ..Default::default() });
+        let mut a = app_con(d, &dir);
+        ir(&mut a, "Gastos");
+        a.ctx.anio = crate::dominio::PRIMER_ANIO;
+        let p = pantalla(&mut a, 120, 36);
+        assert!(p.contains("Papelería Antigua") && p.contains("d borrar") && !p.contains("n nuevo"), "{p}");
+        teclas(&mut a, "n");
+        assert!(a.ctx.aviso.as_ref().is_some_and(|(t, ..)| t.contains("está cerrado")));
+        teclas(&mut a, "D");
+        assert_eq!(a.ctx.datos.gastos.iter().filter(|g| g.proveedor == "Papelería Antigua").count(), 1);
+        teclas(&mut a, "d<enter>");
+        assert!(!a.ctx.datos.gastos.iter().any(|g| g.id == "g-viejo"));
+    }
 
     /// Al estilo C2, como Facturas y sin cajas: los filtros arriba (con su tecla), lo del año con puntos guía, la
     /// cabecera de las columnas en minúscula y las cifras sin «€»; Enter, la ficha con el desglose en puntos guía; y

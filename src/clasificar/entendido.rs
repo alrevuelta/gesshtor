@@ -494,7 +494,8 @@ pub fn repetido(d: &Datos, e: &Entendido) -> Option<String> {
             let base = |x: &Factura| x.lineas.iter().map(|l| l.cantidad.v() * l.precio.v()).sum::<f64>();
             d.facturas
                 .iter()
-                .find(|x| (f.emitida() && x.emitida() && x.numero == f.numero) || (x.fecha == f.fecha && igual(&x.cliente.nombre, &f.cliente.nombre) && cuadra(base(x), base(f))))
+                // El mismo número, del mismo año: hay series que empiezan de nuevo cada año («001» en 2023 y en 2024).
+                .find(|x| (f.emitida() && x.emitida() && x.numero == f.numero && fmt::anio_de(&x.fecha) == fmt::anio_de(&f.fecha)) || (x.fecha == f.fecha && igual(&x.cliente.nombre, &f.cliente.nombre) && cuadra(base(x), base(f))))
                 .map(|x| format!("Ya tienes esta factura ({}, {}).", x.cliente.nombre, fmt::fecha_corta(&x.fecha)))
         }
     }
@@ -784,6 +785,10 @@ mod tests {
         assert_eq!((d.facturas[0].cliente.id.as_str(), d.facturas[0].cliente.email.as_str()), ("c1", "a@b.es"));
         assert_eq!(d.clientes.len(), 1);
         assert!(repetido(&d, &fac).is_some());
+        // El mismo número de otro año (una serie que empieza cada año) no es la misma; del mismo año, sí.
+        let el_dia = |fecha: &str| i(con(factura(), json!({"fecha": fecha}))).unwrap();
+        assert!(repetido(&d, &el_dia("2025-10-05")).is_none());
+        assert!(repetido(&d, &el_dia("2026-03-01")).is_some());
         let nom = n(json!({"empresa": "Empresa Inventada SL", "anio": 2025, "mes": 4, "total_devengado": 3000.0, "en_especie": 0.0, "irpf": 450.0, "seguridad_social": 195.0, "total_a_deducir": 645.0, "liquido": 2355.0})).unwrap();
         assert_eq!(guardar(&mut d, nom.clone(), "n.pdf".into()), "Empleo › Nóminas");
         assert!(repetido(&d, &nom).unwrap().contains("abril de 2025") || repetido(&d, &nom).unwrap().contains("abril"));

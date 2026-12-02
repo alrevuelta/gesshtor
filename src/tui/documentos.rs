@@ -2,8 +2,10 @@
 //! plano (ver `clasificar`). Mientras, la ventana «Leyendo tus documentos» enseña la tanda, cada uno con cómo va,
 //! por dónde va y un minijuego para la espera (`juego`). Con Esc se oculta: se sigue leyendo (abajo se ve por dónde
 //! va) y, al acabar, vuelve a salir. Con Enter, uno a uno, la app enseña lo que ha entendido para guardarlo donde va
-//! (Enter) o descartarlo (Esc); con «o» se abre el original. Lo que no se ha podido clasificar, lo que ya estaba y lo
-//! que es de un año cerrado también se enseña, con el motivo. Si la función está apagada, se dice cómo encenderla.
+//! (Enter) o descartarlo (Esc); con «o» se abre el original. Lo que no se ha podido clasificar, lo que ya estaba y un
+//! borrador de un año cerrado también se enseñan, con el motivo. Los gastos y las facturas ya emitidas de un año
+//! cerrado sí entran: para comparar lo que tienes con lo que presentaste. Si la función está apagada, se dice cómo
+//! encenderla.
 use super::fallos::partir;
 use super::gestor::Mesa;
 use super::juego::{self, Juego};
@@ -334,7 +336,7 @@ impl Documentos {
         cambio
     }
 
-    /// El año de lo entendido, si es uno en que ya no se apuntan facturas ni gastos (las nóminas, en cualquiera).
+    /// El año de un gasto o una factura, si está cerrado (el de una nómina no cuenta: van en cualquiera).
     fn anio_cerrado(e: &Entendido, ctx: &Ctx) -> Option<i32> {
         let fecha = match &e.apunte {
             Apunte::Gasto(g) => &g.fecha,
@@ -342,25 +344,32 @@ impl Documentos {
             Apunte::Nomina(_) => return None,
         };
         let anio = fmt::anio_de(fecha);
-        (!informe::editable(&ctx.datos, anio)).then_some(anio)
+        informe::autonomo::cerrado(&ctx.datos, anio).then_some(anio)
     }
 
-    /// Lo que impide guardar el primero de la cola, aunque se haya entendido: que ya lo tengas o que sea de un año
-    /// en que ya no se apuntan facturas ni gastos.
+    /// El año, si es un ingreso que quedaría en borrador en un año cerrado: ahí ya no se emite (Facturas no deja), así
+    /// que solo entran las facturas que ya emitiste.
+    fn borrador_cerrado(e: &Entendido, ctx: &Ctx) -> Option<i32> {
+        matches!(&e.apunte, Apunte::Ingreso(f) if !f.emitida()).then(|| Self::anio_cerrado(e, ctx)).flatten()
+    }
+
+    /// Lo que impide guardar el primero de la cola, aunque se haya entendido: que ya lo tengas o que sea un borrador
+    /// de un año cerrado.
     fn impide(e: &Entendido, ctx: &Ctx) -> Option<String> {
         if let Some(r) = clasificar::repetido(&ctx.datos, e) {
             return Some(r);
         }
-        Self::anio_cerrado(e, ctx).map(|anio| format!("Es de {anio}: las facturas y los gastos solo se apuntan en el año en curso (y en el anterior mientras no tenga Renta)."))
+        Self::borrador_cerrado(e, ctx).map(|anio| format!("Es de {anio}, un año cerrado, y quedaría en borrador: ahí ya no se emite. Solo entran las facturas que ya emitiste (con tu NIF y su número)."))
     }
 
-    /// Lo que ha contestado Claude, para la lista: entendido (en corto), repetido, de un año cerrado o por qué no.
+    /// Lo que ha contestado Claude, para la lista: entendido (en corto), repetido, un borrador de un año cerrado o por
+    /// qué no.
     fn en_corto(r: &Result<Entendido, String>, ctx: &Ctx) -> (Signo, String) {
         match r {
             Err(m) => (Signo::Mal, sin_punto(m)),
-            Ok(e) => match (clasificar::repetido(&ctx.datos, e), Self::anio_cerrado(e, ctx)) {
+            Ok(e) => match (clasificar::repetido(&ctx.datos, e), Self::borrador_cerrado(e, ctx)) {
                 (Some(r), _) => (Signo::Fuera, sin_punto(&r)),
-                (None, Some(anio)) => (Signo::Mal, format!("es de {anio}, un año cerrado")),
+                (None, Some(anio)) => (Signo::Mal, format!("es de {anio}, un año cerrado, y quedaría en borrador")),
                 (None, None) => (Signo::Bien, resumen(e, ctx)),
             },
         }
@@ -666,6 +675,12 @@ impl Documentos {
                     t.push(Line::from(vec![Span::styled(format!("  {k:<14}"), gris), Span::styled(v, st)]));
                 }
                 let mut avisos = e.avisos.clone();
+                // De un año cerrado: para compararlo con lo que presentaste (en Impuestos, trimestre a trimestre).
+                if impide.is_none()
+                    && let Some(anio) = Self::anio_cerrado(e, ctx)
+                {
+                    avisos.push(format!("{anio} está cerrado: se apunta para compararlo con lo que presentaste."));
+                }
                 // Lo que pedirá Facturas para emitirla (el número fiscal de un cliente extranjero…).
                 if let Apunte::Ingreso(fa) = &e.apunte
                     && !fa.emitida()
@@ -1174,8 +1189,7 @@ mod tests {
         assert!(p.contains("Papelería Inventada") && p.contains("Folios"), "{p}");
     }
 
-    /// Una nómina va a Empleo › Nóminas; un gasto de un año cerrado no se guarda; un documento ya metido no se
-    /// vuelve a mandar a Claude.
+    /// Una nómina (de un año cerrado) va a Empleo › Nóminas; un documento ya metido no se vuelve a mandar a Claude.
     #[test]
     fn nomina_anio_cerrado_y_ya_metido() {
         let mut a = app();
@@ -1187,14 +1201,6 @@ mod tests {
         teclas(&mut a, "<enter>");
         assert_eq!(a.ctx.datos.nominas.last().map(|n| n.doc.as_str()), Some("nomina-ffffffffffff.pdf"));
         assert!(aviso(&a).contains(&format!("de {PRIMER_ANIO}: cambia el año con - +")), "{}", aviso(&a));
-        llega(&mut a, "viejo.pdf", "999999999999", Ok(gasto(&format!("{PRIMER_ANIO}-03-01"))));
-        let p = pantalla(&mut a, 120, 40);
-        assert!(fila(&p, "viejo.pdf").contains("✗") && fila(&p, "viejo.pdf").contains(&format!("es de {PRIMER_ANIO}, un año cerrado")), "{p}");
-        teclas(&mut a, "<enter>");
-        let p = pantalla(&mut a, 120, 40);
-        assert!(p.contains(&format!("No se guarda: Es de {PRIMER_ANIO}")), "{p}");
-        teclas(&mut a, "<enter>");
-        assert!(!a.documentos.abierto());
         // Con la función encendida, el mismo documento (por su contenido) ya no se manda.
         let (dir, v) = ficheros(&[("la misma nómina.pdf", b"%PDF nomina inventada")]);
         let f = clasificar::leer(&v[0]).unwrap();
@@ -1207,6 +1213,55 @@ mod tests {
         let p = pantalla(&mut a, 120, 40);
         assert!(p.contains("No se mete otra vez: ya está en tus nóminas") && p.contains("o abrir"), "{p}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// De un año cerrado entran los gastos y las facturas ya emitidas (para compararlos con lo presentado), avisando;
+    /// un borrador no: ahí ya no se emite.
+    #[test]
+    fn de_un_anio_cerrado() {
+        let mut a = app();
+        let viejo = format!("{PRIMER_ANIO}-03-01");
+        assert!(informe::autonomo::cerrado(&a.ctx.datos, PRIMER_ANIO));
+        // Lo de este año (el 303 y el 130 de cada trimestre, lo vencido), para ver que no cambia.
+        let este = |d: &crate::dominio::Datos| {
+            let y = fmt::anio_actual();
+            let m = [crate::hacienda::Trimestral::M303, crate::hacienda::Trimestral::M130];
+            let casillas: Vec<_> = m.iter().flat_map(|&m| (1..=4).map(move |q| m.calcular(d, y, q, &mut Default::default()))).collect();
+            (casillas, super::super::impuestos_ahora::vencidos(d, &fmt::hoy()))
+        };
+        let antes = este(&a.ctx.datos);
+        llega(&mut a, "gasto viejo.pdf", "999999999999", Ok(gasto(&viejo)));
+        assert!(!fila(&pantalla(&mut a, 120, 40), "gasto viejo.pdf").contains("✗"));
+        teclas(&mut a, "<enter>");
+        let p = pantalla(&mut a, 120, 40);
+        assert!(p.contains(&format!("{PRIMER_ANIO} está cerrado: se apunta para compararlo con lo que presentaste")) && !p.contains("No se guarda"), "{p}");
+        teclas(&mut a, "<enter>");
+        assert!(a.ctx.datos.gastos.iter().any(|g| g.fecha == viejo && g.proveedor == "Papelería Inventada"));
+        let factura = |estado: &str, numero: &str| {
+            let linea = Linea { concepto: "Trabajo".into(), cantidad: Num::de(1.0), precio: Num::de(500.0), iva: Num::de(21.0) };
+            let cliente = Cliente { nombre: "Cliente Inventado SL".into(), nif: "B11111111".into(), pais: "ES".into(), ..Default::default() };
+            let f = Factura { id: format!("f-{estado}"), estado: estado.into(), numero: numero.into(), fecha: viejo.clone(), operacion: "nacional".into(), cliente, lineas: vec![linea], ..Default::default() };
+            Entendido { apunte: Apunte::Ingreso(f), que: "factura".into(), moneda: None, avisos: vec![] }
+        };
+        llega(&mut a, "emitida.pdf", "888888888888", Ok(factura("emitida", "2020-007")));
+        teclas(&mut a, "<enter>");
+        assert!(pantalla(&mut a, 120, 40).contains(&format!("{PRIMER_ANIO} está cerrado")));
+        teclas(&mut a, "<enter>");
+        assert!(a.ctx.datos.facturas.iter().any(|f| f.numero == "2020-007" && f.emitida()));
+        // Otro día, otro cliente: no es la misma.
+        let mut b = factura("borrador", "");
+        if let Apunte::Ingreso(f) = &mut b.apunte {
+            f.fecha = format!("{PRIMER_ANIO}-04-01");
+            f.cliente.nombre = "Otro Cliente Inventado SL".into();
+        }
+        llega(&mut a, "aviso de pago.pdf", "777777777777", Ok(b));
+        let p = pantalla(&mut a, 120, 40);
+        assert!(fila(&p, "aviso de pago.pdf").contains("✗") && fila(&p, "aviso de pago.pdf").contains(&format!("es de {PRIMER_ANIO}, un año cerrado, y quedaría en borrador")), "{p}");
+        teclas(&mut a, "<enter>");
+        assert!(pantalla(&mut a, 120, 40).contains(&format!("No se guarda: Es de {PRIMER_ANIO}, un año cerrado")));
+        teclas(&mut a, "<enter>");
+        assert!(!a.documentos.abierto() && !a.ctx.datos.facturas.iter().any(|f| f.borrador() && f.fecha.starts_with(&PRIMER_ANIO.to_string())));
+        assert_eq!(este(&a.ctx.datos), antes);
     }
 
     /// Muchos a la vez en una terminal pequeña: los que se están leyendo, a la vista, y «… y N más».

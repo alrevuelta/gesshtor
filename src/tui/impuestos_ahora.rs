@@ -997,6 +997,35 @@ mod tests {
         assert_eq!(trimestre::estado_modelo(&d, "2026-11-22", 2026, 1, Trimestral::M303), Estado::Vencido);
     }
 
+    /// Un año cerrado consultado y rehecho arrastrando sus facturas, sin las del año anterior: el 130 no sale vencido
+    /// si casi todo lleva retención (seguramente te librabas); si no la lleva, sí (se te olvidó).
+    #[test]
+    fn un_anio_cerrado_rehecho_sin_el_anterior() {
+        use crate::dominio::hacienda::{Consulta, Decl, Modelo as M};
+        let y = fmt::anio_actual() - 3;
+        let mut d = Datos::default();
+        d.perfil.fecha_alta = format!("{}-01-01", y - 2);
+        let mut c = Consulta { fecha: format!("{}-01-10T10:00:00", y + 1), ..Default::default() };
+        let decl = |m: &str, p: &str| Decl { modelo: m.into(), ejercicio: y, periodo: p.into(), fecha: format!("{}-02-01T10:00:00", y + 1), ..Default::default() };
+        for (m, v) in [("303", (1..=4).map(|q| decl("303", &format!("{q}T"))).collect()), ("390", vec![decl("390", "0A")]), ("100", vec![decl("100", "0A")]), ("130", vec![])] {
+            c.modelos.insert(m.into(), M { fecha: c.fecha.clone(), decl: v });
+        }
+        d.hacienda.insert(y, c);
+        let vencidos_130 = |d: &Datos| por_presentar(d, &fmt::hoy(), false, &mut Memo::default()).0.iter().filter(|p| p.codigo == "130" && p.periodo.ends_with(&y.to_string())).count();
+        let con_retencion = |d: &mut Datos, ret: f64| {
+            d.facturas.clear();
+            for (i, mes) in ["02", "05", "08", "11"].iter().enumerate() {
+                let linea = Linea { concepto: "x".into(), cantidad: Num::de(1.0), precio: Num::de(1000.0), iva: Num::de(21.0) };
+                d.facturas.push(Factura { estado: "emitida".into(), numero: format!("F-{i}"), fecha: format!("{y}-{mes}-05"), operacion: "nacional".into(), lineas: vec![linea], retencion: Num::de(ret), ..Default::default() });
+            }
+        };
+        con_retencion(&mut d, 15.0);
+        assert_eq!(vencidos_130(&d), 0);
+        assert_eq!(vencidos(&d, &fmt::hoy()), 0);
+        con_retencion(&mut d, 0.0);
+        assert_eq!(vencidos_130(&d), 4);
+    }
+
     /// De hace más de un año solo se avisa si se consultó a Hacienda: si no, no se sabe si se presentó.
     #[test]
     fn los_anios_viejos_solo_si_se_consultaron() {

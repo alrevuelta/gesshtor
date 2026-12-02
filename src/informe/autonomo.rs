@@ -18,7 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 
 /// ¿Está cerrado ese año? Uno pasado que ya no es editable (tiene Renta, o es de antes del anterior): se ve con lo
-/// que presentaste y no se apuntan ni cambian facturas ni gastos.
+/// que presentaste y a mano no se apuntan ni cambian facturas ni gastos. Los que arrastras (gastos y facturas ya
+/// emitidas) sí entran, para compararlos con lo presentado, y los gastos se pueden borrar.
 pub fn cerrado(d: &Datos, anio: i32) -> bool {
     anio < fmt::anio_actual() && !editable(d, anio)
 }
