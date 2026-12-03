@@ -460,7 +460,7 @@ fn cabecera(titulo: String, fecha: &str, medio: &str, ancho: usize) -> Line<'sta
 
 /// Las dos secciones, con las casillas de la fila desplegada debajo de ella. Devuelve las líneas, en cuál está la fila
 /// elegida y en cuál acaba (con lo desplegado, si es ella).
-fn lineas(l: &Lista, sel: usize, abierta: Option<(usize, &Abierta)>, hoy: &str, ancho: usize) -> (Vec<Line<'static>>, usize, usize) {
+fn lineas(l: &Lista, sel: usize, abierta: Option<(usize, &Abierta)>, hoy: &str, ancho: usize, con_presentado: bool) -> (Vec<Line<'static>>, usize, usize) {
     let gris = tema::apagado();
     let mut v: Vec<Line<'static>> = Vec::new();
     let (mut inicio, mut fin) = (0, 0);
@@ -495,6 +495,9 @@ fn lineas(l: &Lista, sel: usize, abierta: Option<(usize, &Abierta)>, hoy: &str, 
         v.push(Line::styled(format!("130: no lo presentas, {t}"), gris));
     }
 
+    if !con_presentado {
+        return (v.into_iter().map(|x| a_medida(x, ancho)).collect(), inicio, fin);
+    }
     v.push(Line::default());
     let titulo = format!("ya presentado · {}", l.anio_hechas);
     if l.hechas.is_empty() {
@@ -655,6 +658,8 @@ pub struct Ahora {
     pub fijo: Option<i32>,
     /// Sin la sección de Autónomo: solo lo de cualquiera (la Renta y lo que tienes fuera).
     pub solo_comunes: bool,
+    /// Solo lo que hay por presentar, sin «ya presentado» (en Inicio).
+    pub sin_presentado: bool,
     clave: Option<(u64, i32, String)>,
     lista: Lista,
     sel: usize,
@@ -694,6 +699,9 @@ impl Ahora {
             self.lista.pendientes.retain(|p| comun(&p.codigo));
             self.lista.hechas.retain(|h| comun(&h.codigo));
         }
+        if self.sin_presentado {
+            self.lista.hechas.clear();
+        }
         // Al abrir, hasta leer los PDF no se sabe qué se presentó ni cuándo estabas de alta: lo vencido, al acabar.
         if ctx.sin_leer {
             self.lista.pendientes.retain(|p| p.cierra.as_str() >= hoy);
@@ -714,7 +722,7 @@ impl Ahora {
     /// Las filas que ocupa entera en `ancho` columnas (con lo desplegado), para darle el sitio justo.
     pub fn alto(&self, ancho: u16, hoy: &str) -> u16 {
         let ancho = ancho.min(ANCHO) as usize;
-        lineas(&self.lista, self.sel, self.abierta.as_ref().map(|x| (x.0, &x.1)), hoy, ancho).0.len() as u16
+        lineas(&self.lista, self.sel, self.abierta.as_ref().map(|x| (x.0, &x.1)), hoy, ancho, !self.sin_presentado).0.len() as u16
     }
 
     /// Las casillas de la fila `i`.
@@ -745,7 +753,7 @@ impl Ahora {
         if h == 0 || ancho == 0 {
             return;
         }
-        let (v, inicio, fin) = lineas(&self.lista, self.sel, self.abierta.as_ref().map(|x| (x.0, &x.1)), hoy, ancho);
+        let (v, inicio, fin) = lineas(&self.lista, self.sel, self.abierta.as_ref().map(|x| (x.0, &x.1)), hoy, ancho, !self.sin_presentado);
         let hay_mas = v.len() > h;
         let alto = if hay_mas { h - 1 } else { h };
         let max = v.len().saturating_sub(alto);
@@ -868,7 +876,7 @@ mod tests {
     }
 
     fn lista_de(l: &Lista, hoy: &str, ancho: usize) -> String {
-        texto(&lineas(l, 0, None, hoy, ancho).0)
+        texto(&lineas(l, 0, None, hoy, ancho, true).0)
     }
 
     fn pendientes(l: &Lista) -> Vec<String> {
@@ -961,7 +969,7 @@ mod tests {
         for k in [27, 46, 64, 66, 69, 71] {
             assert!(!n.contains(&k), "{k} es una operación");
         }
-        let (v, inicio, fin) = lineas(&l, 0, Some((0, &a)), "2027-01-10", 80);
+        let (v, inicio, fin) = lineas(&l, 0, Some((0, &a)), "2027-01-10", 80, true);
         let t = texto(&v);
         assert!(v.iter().all(|x| x.width() <= 80), "{t}");
         assert!(v[inicio].to_string().starts_with("▾ 303"), "{t}");
@@ -1138,7 +1146,7 @@ mod tests {
             let l = lista(&d, hoy, 2026, &mut Memo::default());
             let a = Abierta::de_pendiente(&d, &l.pendientes[0], &mut Memo::default());
             for ancho in [20, 40, 56, 62, 72, 80, ANCHO as usize] {
-                let (v, ..) = lineas(&l, 1, Some((0, &a)), hoy, ancho);
+                let (v, ..) = lineas(&l, 1, Some((0, &a)), hoy, ancho, true);
                 assert!(v.iter().all(|x| x.width() <= ancho), "{hoy} a {ancho}: {}", texto(&v));
             }
         }

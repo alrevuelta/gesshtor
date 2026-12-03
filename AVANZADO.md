@@ -36,18 +36,21 @@ privada se queda en memoria mientras la app está abierta.
   abrir la app), esos documentos, y solo esos, van a Anthropic.
 - La primera vez que se abre, antes de la contraseña, un aviso que hay que aceptar: proyecto personal, orientativo,
   sin garantía y bajo tu responsabilidad. Se acuerda en `gesshtor.json`, en la carpeta de tus datos.
-- La pantalla **Inicio**, en una columna: lo que hay por presentar y lo presentado del año, igual que en Autónomo ›
-  Modelos (Enter, sus casillas; `d`, el trimestre entero; `o`, su PDF); cómo va tu año hasta hoy, en escalones como
-  en Utilidades (lo que entró, − a dónde fue, = lo que te queda), lo que conviene apartar de ello para tu IRPF y
-  cuánto pagas en impuestos y cotizaciones; y, en gris, tu certificado, tu alta de autónomo con su IAE (el de tu
-  última Renta; si no, el CNAE de la Seguridad Social) y tu empresa. Lo que no se ha podido traer y tu certificado
-  si caduca en menos de 60 días, arriba.
+- La pantalla **Inicio**, en una columna: arriba, lo que no se ha podido traer y tu certificado si caduca en menos de
+  60 días; en gris, tu certificado (cuándo te caduca), tu alta de autónomo con su IAE (el de tu última Renta; si no,
+  el CNAE de la Seguridad Social) y tu empresa. Luego, lo que hay por presentar, igual que en Autónomo › Modelos
+  pero sin lo ya presentado (Enter, sus casillas; `d`, el trimestre entero; `o`, su PDF). Y cómo va tu año hasta
+  hoy, en escalones como en Utilidades (lo que entró, − a dónde fue, = lo que te queda), lo que conviene apartar de
+  ello para tu IRPF y cuánto pagas en impuestos y cotizaciones.
 - **Lo que conviene apartar para el IRPF** (`informe::prevision::apartar`): el IRPF de todo el año si sigues así (lo
   de hasta hoy, llevado al año entero), en la parte del año que ha pasado, menos lo adelantado (lo retenido en tus
   nóminas y por tus clientes y tus 130 presentados). Así el tipo es el de tu año, no el de unos meses. Con las reglas
   del último año que tiene la app (en 2026, las de 2025); sin el ahorro, los alquileres ni tus mínimos y deducciones
-  familiares. Con nómina y actividad, sin las reducciones de cada una: «como mucho». Solo con nómina, lo de «¿Te
-  retienen bien?», en la parte del año que ha pasado.
+  familiares. Con nómina y actividad, todo junto a la escala (la actividad va a los tramos de encima de tu
+  sueldo), sin las reducciones de cada una: «como mucho»; y si no están tus nóminas apuntadas, lo retenido en ellas
+  no se sabe: se cuenta con que tu empresa te retiene lo que le toca a tu sueldo solo (en Inicio se dice cuánto
+  sería). Solo con nómina, lo de «¿Te retienen bien?» (con tus nóminas apuntadas), en la parte del año que ha
+  pasado.
 
 ## Arrastrar documentos (opcional)
 
