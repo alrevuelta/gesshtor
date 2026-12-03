@@ -701,6 +701,13 @@ impl App {
         if !self.pantalla().capturando() {
             // Con el carril, a su derecha (sobre el contenido): así se ve la mesa del gestor mientras se leen.
             let zona = if z.carril { Rect { y: area.y, height: area.height, ..z.contenido } } else { area };
+            // Mientras se leen, detrás nada (salvo el carril): la pantalla de debajo no atiende a las teclas y
+            // distrae.
+            if self.documentos.animando() {
+                f.render_widget(ratatui::widgets::Clear, Rect { x: zona.x, width: area.right() - zona.x, ..zona });
+                let pie = Rect { y: z.pie.y, height: area.bottom() - z.pie.y, ..area };
+                f.render_widget(ratatui::widgets::Clear, if z.carril { pie } else { area });
+            }
             self.documentos.dibujar(f, zona, &self.ctx);
         }
         // Lo que no se ha podido leer, encima de todo.

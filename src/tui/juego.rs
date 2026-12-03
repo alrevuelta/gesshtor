@@ -1,7 +1,8 @@
 //! El minijuego de la ventana «Leyendo tus documentos», para la espera: un papelito con patitas corre solo y salta
 //! con Espacio los sellos de goma, los montones de papeles y los «%» del IVA que le salen al paso. Al chocar, un
 //! «¡ups!» breve y vuelta a empezar; el récord dura mientras la app esté abierta. Los obstáculos salen desde el
-//! primer Espacio (quien no juega solo lo ve correr) y, si en una carrera no salta nadie, tras chocar ya no salen.
+//! primer Espacio (quien no juega solo lo ve correr, con «pulsa espacio para jugar…» en medio) y, si en una carrera
+//! no salta nadie, tras chocar ya no salen.
 //!
 //! Va con el tiempo, no con los fotogramas: lo andado y la altura del salto salen de fórmulas del tiempo de carrera,
 //! así va igual se pinte a 25 fotogramas por segundo o a 10. El «ahora» se le pasa (las pruebas usan uno inventado).
@@ -236,10 +237,11 @@ impl Juego {
         (self.azar >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    /// Lo pinta en `area` (si tiene menos de `ALTO` filas, nada): arriba a la derecha el marcador, en gris; el suelo
-    /// con «▁» en PUNTOS; los obstáculos, apoyados en él; y el corredor en TINTA, a medias filas (▀ ▄ █) para que el
-    /// salto se vea suave.
-    pub fn dibujar(&self, buf: &mut Buffer, area: Rect) {
+    /// Lo pinta en `area` (si tiene menos de `ALTO` filas, nada): arriba a la derecha el marcador, en gris (si ya
+    /// se ha jugado); el suelo con «▁» en PUNTOS; los obstáculos, apoyados en él; y el corredor en TINTA, a medias
+    /// filas (▀ ▄ █) para que el salto se vea suave. Con `invitar` y sin jugar, en medio, a qué se juega (`INVITACION`
+    /// o, si no cabe, `INVITACION_CORTA`), con «espacio» en negrita y subrayado.
+    pub fn dibujar(&self, buf: &mut Buffer, area: Rect, invitar: bool) {
         if area.height < ALTO || area.width < 16 {
             return;
         }
@@ -288,14 +290,34 @@ impl Juego {
         if self.ups.is_some() {
             poner_texto(buf, area, X as u16 + 5, "¡ups!", Style::new().fg(tema::AVISO).add_modifier(Modifier::BOLD));
         }
-        let saltados = if self.saltados == 1 { "1 saltado".to_string() } else { format!("{} saltados", self.saltados) };
-        let marcador = format!("{saltados} · récord {}", self.record);
-        let n = marcador.chars().count() as u16;
-        if n < area.width {
-            poner_texto(buf, area, area.width - n, &marcador, tema::apagado());
+        if invitar && !self.jugando {
+            // Centrada y lejos del corredor (o nada).
+            let libre = |t: &str| (area.width as usize).saturating_sub(t.chars().count()) / 2 > (X + ANCHO) as usize + 1;
+            if let Some(t) = [INVITACION, INVITACION_CORTA].into_iter().find(|t| libre(t)) {
+                let x = (area.width - t.chars().count() as u16) / 2;
+                let (antes, despues) = t.split_once("espacio").unwrap_or((t, ""));
+                let tecla = Style::new().fg(tema::TINTA).add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+                let fila = Rect { y: area.y + ALTO / 2, height: 1, ..area };
+                poner_texto(buf, fila, x, antes, Style::new().fg(tema::TINTA));
+                let x = x + antes.chars().count() as u16;
+                poner_texto(buf, fila, x, "espacio", tecla);
+                poner_texto(buf, fila, x + 7, despues, Style::new().fg(tema::TINTA));
+            }
+        }
+        if self.jugando || self.record > 0 {
+            let saltados = if self.saltados == 1 { "1 saltado".to_string() } else { format!("{} saltados", self.saltados) };
+            let marcador = format!("{saltados} · récord {}", self.record);
+            let n = marcador.chars().count() as u16;
+            if n < area.width {
+                poner_texto(buf, area, area.width - n, &marcador, tema::apagado());
+            }
         }
     }
 }
+
+/// Lo que se dice en medio mientras no se juega (para que se vea que es un juego) y, si no cabe, en corto.
+const INVITACION: &str = "pulsa espacio para jugar mientras se leen";
+const INVITACION_CORTA: &str = "pulsa espacio para jugar";
 
 /// Un texto en la fila de arriba de `area`, desde la columna `x` (contada desde su borde).
 fn poner_texto(buf: &mut Buffer, area: Rect, x: u16, texto: &str, st: Style) {
@@ -431,7 +453,7 @@ mod tests {
         assert!(j.ups.is_some() && ms > 1000, "{ms}");
         let area = Rect::new(0, 0, 40, ALTO);
         let mut buf = Buffer::empty(area);
-        j.dibujar(&mut buf, area);
+        j.dibujar(&mut buf, area, true);
         assert!(fila(&buf, 0).contains("¡ups!"), "{}", fila(&buf, 0));
         let quieto = j.andado();
         correr(&mut j, t0, ms, ms + 400, 40);
@@ -453,15 +475,29 @@ mod tests {
     }
 
     /// Se pinta en cinco filas: el marcador arriba a la derecha, el suelo, los obstáculos y el corredor a medias filas.
+    /// Antes de jugar, sin marcador y, en medio, a qué se juega (si se pide y cabe).
     #[test]
     fn se_pinta_a_medias_filas() {
         let t0 = Instant::now();
         let area = Rect::new(0, 0, 60, ALTO);
         let mut j = Juego::new(1);
         let mut buf = Buffer::empty(area);
-        j.dibujar(&mut buf, area);
-        assert!(fila(&buf, 0).ends_with("0 saltados · récord 0"), "{}", fila(&buf, 0));
+        j.dibujar(&mut buf, area, true);
+        assert!(fila(&buf, 0).trim().is_empty(), "{}", fila(&buf, 0));
+        let medio = fila(&buf, 2);
+        let x = medio.find(INVITACION).unwrap_or_else(|| panic!("{medio}"));
+        assert_eq!(medio[..x].chars().count(), 9, "centrada: {medio}");
+        let tecla = |buf: &Buffer, y: u16| (0..buf.area.width).filter(|&x| buf[(x, y)].modifier.contains(Modifier::UNDERLINED)).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+        assert_eq!(tecla(&buf, 2), "espacio");
         assert!(fila(&buf, 3).starts_with("   ██▄ "), "{}", fila(&buf, 3));
+        // Más estrecho, en corto; y si tampoco cabe, o no se pide, nada.
+        for (ancho, invitar, que) in [(40, true, Some(INVITACION_CORTA)), (30, true, None), (60, false, None)] {
+            let a = Rect::new(0, 0, ancho, ALTO);
+            let mut buf = Buffer::empty(a);
+            j.dibujar(&mut buf, a, invitar);
+            let t = fila(&buf, 2).trim().to_string();
+            assert_eq!((!t.is_empty()).then_some(t), que.map(String::from), "{ancho}");
+        }
         assert_eq!(fila(&buf, 4), format!("▁▁▁█▀█{}", "▁".repeat(54)), "sin obstáculos hasta el primer Espacio");
         // Media fila más arriba: los medios bloques; y el primer obstáculo, a su distancia.
         j.avanzar(t0);
@@ -469,14 +505,15 @@ mod tests {
         j.avanzar(t0 + Duration::from_millis(26));
         assert_eq!(j.altura().round(), 1.0);
         let mut buf = Buffer::empty(area);
-        j.dibujar(&mut buf, area);
+        j.dibujar(&mut buf, area, true);
+        assert!(fila(&buf, 0).ends_with("0 saltados · récord 0") && !fila(&buf, 2).contains("pulsa"), "{}", fila(&buf, 0));
         let (f2, f3, f4) = (fila(&buf, 2), fila(&buf, 3), fila(&buf, 4));
         assert!(f2.starts_with("   ▄▄ ") && f3.starts_with("   ███") && f4.starts_with("▁▁▁▀▁▀"), "{f2}\n{f3}\n{f4}");
         assert!(f4.chars().skip(X as usize + PRIMERO as usize - 1).any(|c| c != '▁'), "{f4}");
         // Demasiado pequeño: nada.
         let poco = Rect::new(0, 0, 60, ALTO - 1);
         let mut buf = Buffer::empty(poco);
-        j.dibujar(&mut buf, poco);
+        j.dibujar(&mut buf, poco, true);
         assert!((0..poco.height).all(|y| fila(&buf, y).trim().is_empty()));
     }
 }

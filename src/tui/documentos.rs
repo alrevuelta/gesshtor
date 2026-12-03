@@ -606,7 +606,7 @@ impl Documentos {
         if con_juego {
             let zona = Rect { y: dentro.y + n as u16 + 4, height: juego::ALTO, ..dentro };
             if zona.bottom() < dentro.bottom() {
-                self.juego.dibujar(f.buffer_mut(), zona);
+                self.juego.dibujar(f.buffer_mut(), zona, self.ocupado());
             }
         }
         // Las teclas, sin botoncitos: la que sigue, con lo que hace en el color de la sección.
@@ -957,7 +957,9 @@ mod tests {
         let rueda = |l: String| l.chars().any(|c| RUEDA.contains(c));
         assert!(rueda(fila(&p, "tique.pdf")) && rueda(fila(&p, "nomina.pdf")), "{p}");
         assert!(fila(&p, "nota.txt").contains("✗") && fila(&p, "nota.txt").contains("solo se pueden leer PDF y fotos"), "{p}");
-        assert!(p.contains("0 saltados · récord 0") && p.contains("▁▁▁▁▁▁") && p.contains("Espacio saltar") && p.contains("Esc ocultar"), "{p}");
+        assert!(p.contains("pulsa espacio para jugar mientras se leen") && !p.contains("récord") && p.contains("▁▁▁▁▁▁") && p.contains("Espacio saltar") && p.contains("Esc ocultar"), "{p}");
+        // Detrás, nada: ni la pantalla, ni sus pestañas, ni sus teclas, ni el aviso de abajo.
+        assert!(!p.contains("Facturas") && !p.contains("ayuda") && !p.contains("Claude está leyendo"), "{p}");
         // Lo que no se puede leer ya se puede revisar.
         assert!(p.contains("Enter revisar"), "{p}");
         llega_el(&mut a, &v[0], Ok(gasto(&fmt::hoy())));
@@ -973,7 +975,8 @@ mod tests {
         assert!(a.documentos.animando() && pantalla(&mut a, 120, 36).contains("Leyendo tus documentos"));
         // A 80×24 también se ve todo.
         let p = pantalla(&mut a, 80, 24);
-        assert!(p.contains("Leyendo tus documentos") && p.contains("tique.pdf") && p.contains("todos leídos") && p.contains("saltados") && p.contains("Espacio saltar"), "{p}");
+        assert!(p.contains("Leyendo tus documentos") && p.contains("tique.pdf") && p.contains("todos leídos") && p.contains("▁▁▁▁▁▁") && p.contains("Espacio saltar"), "{p}");
+        assert!(!p.contains("pulsa espacio"), "leídos todos, ya no invita: {p}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1277,10 +1280,10 @@ mod tests {
             llega_el(&mut a, r, Err("No cuadra.".into()));
         }
         let p = pantalla(&mut a, 80, 24);
-        assert!(p.contains("tique-21.pdf") && p.contains("más") && p.contains("20 de 30 leídos") && p.contains("saltados") && p.contains("Esc ocultar"), "{p}");
+        assert!(p.contains("tique-21.pdf") && p.contains("más") && p.contains("20 de 30 leídos") && p.contains("pulsa espacio para jugar") && p.contains("Esc ocultar"), "{p}");
         // Más pequeña aún, sin juego; y en cualquier tamaño, sin romperse (la lista y la revisión).
         let p = pantalla(&mut a, 60, 12);
-        assert!(p.contains("Leyendo tus documentos") && !p.contains("saltados") && !p.contains("Espacio"), "{p}");
+        assert!(p.contains("Leyendo tus documentos") && !p.contains("pulsa") && !p.contains("Espacio"), "{p}");
         for (w, h) in [(20, 5), (30, 8), (40, 13), (50, 14), (120, 15)] {
             pantalla(&mut a, w, h);
         }
