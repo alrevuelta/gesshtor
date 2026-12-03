@@ -70,6 +70,16 @@ fn parte_del_anio(y: i32, hoy: &str) -> f64 {
     (dias / total).clamp(1.0 / 12.0, 1.0)
 }
 
+/// Lo que le toca retener a tu empresa por tu sueldo del año `y` hasta `hoy` (`bruto` y tu Seguridad Social `ss`,
+/// lo de hasta hoy): el IRPF de ese sueldo llevado al año entero, en la parte del año que ha pasado (como lo cuenta
+/// `apartar`). Para cuando no se sabe lo que te retiene, porque no están tus nóminas apuntadas.
+pub fn retencion_justa(d: &Datos, y: i32, hoy: &str, bruto: f64, ss: f64) -> f64 {
+    use crate::hacienda::irpf;
+    let f = parte_del_anio(y, hoy);
+    let reglas = irpf::reglas(y, empleo::comunidad(d, y).map_or("", |c| c.0));
+    crate::dominio::fmt::r2(irpf::cuota_sueldo(&reglas, bruto / f, ss / f).total * f)
+}
+
 /// Lo que conviene apartar para el IRPF del año `y` a fecha de `hoy`, por lo que llevas ganado (tu actividad, de tus
 /// facturas y gastos hasta hoy; tu `sueldo`, el de la cuenta del año): el IRPF de todo el año si sigues así (lo de
 /// hasta hoy, llevado al año entero), en la parte del año que ha pasado, menos lo adelantado. Así el tipo es el de tu
@@ -115,7 +125,7 @@ pub fn apartar(d: &Datos, y: i32, hoy: &str, sueldo: Option<Sueldo>) -> Option<A
     let gdj = if d.fiscal.gdj && act > 0.0 { (act * pct / 100.0).min(max) } else { 0.0 };
     let base = ((s.bruto - s.ss) / f + act - gdj).max(0.0);
     let (estatal, autonomica) = irpf::cuota_general(&reglas, base);
-    let supuesta = s.retenido.is_none().then(|| r2(irpf::cuota_sueldo(&reglas, s.bruto / f, s.ss / f).total * f));
+    let supuesta = s.retenido.is_none().then(|| retencion_justa(d, y, hoy, s.bruto, s.ss));
     let retenido = s.retenido.or(supuesta).unwrap_or(0.0);
     let falta = r2((estatal + autonomica) * f - retenido - fracc - a.retenciones);
     Some(Apartar { falta, como_mucho: true, retencion_supuesta: supuesta, ..nada })

@@ -1,20 +1,25 @@
 //! «Sueldo»: tu sueldo del año que miras, en una pantalla (estilo C2, sin cajas).
 //!
-//! - Arriba, de dónde sale; lo que te llegó en dinero, en una banda (la idea principal), y el bruto, el IRPF y tu
-//!   Seguridad Social con puntos guía. Al lado, si te retienen bien: con la Renta, lo que salió; sin ella, lo que te
-//!   tocaría por tus nóminas apuntadas (`informe::empleo::retencion`).
+//! - Arriba, de dónde sale; y lo que pasó con tu sueldo, como en la calculadora de Utilidades pero con lo de verdad:
+//!   en escalera, de lo que le costaste a tu empresa a lo que te quedó, lo que te quedó al mes de media (en verde) y
+//!   cuánto se fue en impuestos y cotizaciones. Las cifras, las de la cuenta del año (`informe::reparto`, como en
+//!   Inicio y en Años). Sin Renta ni nóminas apuntadas no se sabe lo que te retienen: va, con «≈», lo que le toca a tu
+//!   sueldo (`prevision::retencion_justa`). Al lado, si te retienen bien: con la Renta, lo que salió; sin ella, lo que
+//!   te tocaría por tus nóminas apuntadas (`informe::empleo::retencion`).
 //! - Debajo, mes a mes: de tus nóminas apuntadas o, si no, de la Seguridad Social (≈, lo cotizado).
 //!
-//! Enter abre un mes (tu nómina y lo liquidado a la Seguridad Social, concepto a concepto); «n» apunta (o cambia)
-//! la nómina del mes. De lo que pagó tu empresa a lo que te llegó, paso a paso, está en «Años», al abrir el año.
+//! «d» abre el detalle: lo cotizado por grupos, cada uno con lo que supone de tu base de cotización. Enter abre un mes
+//! (tu nómina y lo liquidado a la Seguridad Social, concepto a concepto); «n» apunta (o cambia) la nómina del mes.
 use crate::dominio::fmt::DIF;
 use super::empleo_nominas::{formulario, guardar, mes, mes_nuevo};
 use super::empleo_mes as ventana_mes;
-use super::empleo::{col, col_der, con_importes, en_banda, eur_duro, parrafo, pct1, pintar_filas, tabla, Cache, Col, Fila, FilaT, Tabla, RESTO};
+use super::anios_reparto;
+use super::empleo::{col, col_der, con_importes, eur_duro, filas, parrafo, pct1, pintar_filas, tabla, Cache, Col, Fila, FilaT, Tabla, RESTO};
 use crate::dominio::fmt;
-use crate::dominio::fmt::nombre_mes;
+use crate::dominio::fmt::{nombre_mes, r2};
 use crate::informe::empleo::{camino, meses_sueldo, retencion, Camino, Fuente, MesSueldo, Retencion, Veredicto};
-use crate::tui::widgets::{banda, filas_partidas, guia, linea_atajos, pie_ventana, sello, tema, titulo_bloque, ventana, Formulario, Resultado, ALTO_BANDA};
+use crate::informe::reparto::{reparto, Reparto, SUELDO};
+use crate::tui::widgets::{en_banda, filas_partidas, guia, linea_atajos, lo_que_pagas, pie_ventana, sello, tema, titulo_bloque, ventana, Formulario, Resultado};
 use crate::tui::{Ctx, Pantalla};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -23,13 +28,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
-/// Lo más ancho de la columna de la izquierda (la banda y las guías) y de la de «¿te retienen bien?».
-const IZQUIERDA: u16 = 46;
+/// La columna en la que acaban las cifras de la escalera, como en la calculadora; y lo menos (con un punto guía en
+/// «− Seguridad Social pagada por la empresa ·· 12.345,67 €»). El fondo verde del mes llega dos más allá.
+const FIN: u16 = 56;
+const FIN_MIN: u16 = 54;
+/// Lo menos y lo más ancho de la columna de «¿te retienen bien?», y el hueco hasta ella desde el fondo verde.
+const DERECHA_MIN: u16 = 36;
 const DERECHA: u16 = 56;
-/// Hueco entre las dos columnas de arriba.
-const HUECO: u16 = 4;
-/// Lo más ancho de la tabla de los meses: lo que ocupan las dos columnas de arriba.
-const ANCHO_TABLA: u16 = IZQUIERDA + HUECO + DERECHA;
+const HUECO: u16 = 2;
+/// Lo más ancha que se hace la tabla de los meses.
+const ANCHO_TABLA: u16 = 106;
 
 #[derive(Default)]
 pub struct Sueldo {
@@ -37,6 +45,12 @@ pub struct Sueldo {
     meses: Vec<MesSueldo>,
     retencion: Option<Retencion>,
     camino: Option<Camino>,
+    /// La cuenta del año (la de Inicio y Años), si hay sueldo.
+    reparto: Option<Reparto>,
+    /// Sin Renta ni nóminas apuntadas: lo que le toca retener a tu sueldo (no se sabe lo que te retienen).
+    irpf_supuesto: Option<f64>,
+    /// Los meses de los que sale el bruto (para lo de al mes); 0 si no se sabe (con la Renta, salvo los 12).
+    meses_bruto: usize,
     /// El mes elegido (índice en `meses`) y la primera fila que se ve.
     sel: usize,
     desde: usize,
@@ -50,6 +64,8 @@ enum Modo {
     Tabla,
     /// Un mes (índice en `meses`).
     Mes(usize, Ventana),
+    /// El detalle del año: lo cotizado por grupos, con sus %.
+    Detalle(Ventana),
     /// El formulario de la nómina, con el id de la que se cambia (None: nueva).
     Form(Box<Formulario>, Option<String>),
 }
@@ -157,6 +173,21 @@ impl Sueldo {
         self.meses = meses_sueldo(&ctx.datos, a);
         self.retencion = retencion(&ctx.datos, &self.meses, a.anio);
         self.camino = camino(&ctx.datos, a);
+        let d = &ctx.datos;
+        let det = crate::informe::anio::detalle(d, a.anio);
+        let r = reparto(d, &det, crate::informe::renta_de(d, a.anio));
+        self.irpf_supuesto = match r.sueldo {
+            Some((bruto, _)) if det.irpf.falta_nomina && !r.con_renta => Some(crate::informe::prevision::retencion_justa(d, a.anio, &fmt::hoy(), bruto, r.tu_ss.0)),
+            _ => None,
+        };
+        self.reparto = r.sueldo.is_some().then_some(r);
+        let con_nomina = a.ss.as_ref().map_or(0, |n| n.con_nomina);
+        self.meses_bruto = match a.bruto.map(|b| b.de) {
+            Some(Fuente::Nominas) => self.meses.iter().filter(|m| m.nomina.is_some()).count(),
+            Some(Fuente::Cotizado | Fuente::SeguridadSocial) => con_nomina,
+            Some(Fuente::Renta(_)) if con_nomina == 12 => 12,
+            _ => 0,
+        };
         if antes != Some(ctx.anio) {
             self.sel = self.meses.len().saturating_sub(1);
             self.desde = 0;
@@ -196,35 +227,112 @@ impl Sueldo {
         if donde.is_empty() { format!("según {fuente}") } else { format!("{donde}{fuente}") }
     }
 
-    /// La columna de la izquierda: lo que te llegó en dinero, en una banda (si se sabe), y debajo el bruto, el IRPF
-    /// y tu Seguridad Social con puntos guía, con las cifras acabando donde la de la banda. Devuelve las filas
-    /// que ocupa. `compacto`: sin la fila de aire entre la banda y las guías.
-    fn pintar_anio(&self, f: &mut Frame, r: Rect, compacto: bool) -> u16 {
-        let a = &self.cache.anio;
-        let fin = r.width.saturating_sub(1);
-        let mut y = 0;
-        if let Some(c) = &self.camino
-            && r.height >= ALTO_BANDA
+    /// La cuenta del año y lo de tu sueldo en ella. Si la Seguridad Social no tiene tus nóminas, tu Seguridad Social
+    /// sale de tu Renta (la cuenta del año no la suma, ver Años): se resta aquí.
+    fn cuenta(&self) -> Option<(Reparto, crate::informe::reparto::Fuente)> {
+        let mut r = self.reparto.clone()?;
+        let mut f = r.fuentes.iter().find(|f| f.nombre == SUELDO)?.clone();
+        if r.tu_ss.0.abs() <= DIF
+            && let Some(c) = self.cache.anio.tu_ss.filter(|c| c.v > DIF)
         {
-            let cifra = fmt::eur(c.dinero);
-            // Con aire entre la etiqueta y la cifra; si no, la etiqueta corta.
-            let etiqueta = if "te llegaron en dinero".len() + cifra.chars().count() + 8 <= fin as usize { "te llegaron en dinero" } else { "te llegaron" };
-            banda(f, Rect { height: ALTO_BANDA, ..r }, tema::SUAVE_BIEN, en_banda(etiqueta, cifra, tema::BIEN, fin));
-            y = ALTO_BANDA + if compacto { 0 } else { 1 };
+            r.tu_ss.0 = c.v;
+            f.seguridad_social = r2(f.seguridad_social + c.v);
+            f.queda = r2(f.queda - c.v);
         }
+        Some((r, f))
+    }
+
+    /// Lo que pasó con tu sueldo, en escalera como en la calculadora (cifras acabando en `fin`): de lo que le costaste
+    /// a tu empresa (si lo dice la Seguridad Social) a lo que te quedó; lo que te quedó al mes de media (si se sabe en
+    /// cuántos meses); y cuánto se fue en impuestos y cotizaciones. Con «≈» lo aproximado: el bruto, si es lo cotizado;
+    /// el IRPF (y lo que te quedó), si es lo que le toca a tu sueldo. Devuelve las líneas y cuál es la del mes.
+    fn escalera(&self, fin: u16, compacto: bool) -> (Vec<Line<'static>>, Option<usize>) {
+        let Some((r, f)) = self.cuenta() else { return (Vec::new(), None) };
+        let (bruto, empresa) = r.sueldo.unwrap_or((f.generado, 0.0));
+        let gris = tema::apagado();
+        let n = Style::new();
+        let fuerte = Style::new().add_modifier(Modifier::BOLD);
+        let aprox = matches!(self.cache.anio.bruto.map(|b| b.de), Some(Fuente::Cotizado));
+        let paso = |signo: &str, et: &str, x: f64, st: Style, aprox: bool| {
+            let cifra = format!("{}{}", if aprox { "≈ " } else { "" }, fmt::eur(x));
+            guia(Line::from(vec![Span::styled(format!("{signo:<2}"), gris), Span::styled(et.to_string(), st)]), cifra, st, fin)
+        };
         let mut v = Vec::new();
-        if let Some(b) = a.bruto {
-            v.push(guia("bruto", format!("{}{}", if b.de == Fuente::Cotizado { "≈" } else { "" }, fmt::eur(b.v)), Style::new(), fin));
+        let con_empresa = empresa > DIF;
+        if con_empresa {
+            v.push(paso("", "coste para tu empresa", f.generado, fuerte, aprox));
+            v.push(paso("−", "Seguridad Social pagada por la empresa", empresa, n, false));
+            v.push(paso("=", "tu sueldo bruto", bruto, fuerte, aprox));
+        } else {
+            v.push(paso("", "tu sueldo bruto", bruto, fuerte, aprox));
         }
-        if let Some(i) = a.irpf {
-            v.push(guia("IRPF", fmt::eur(i.v), Style::new(), fin));
+        let tu_ss = r.tu_ss.0;
+        if tu_ss > DIF {
+            v.push(paso("−", "Seguridad Social pagada por ti", tu_ss, n, false));
         }
-        if let Some(s) = a.tu_ss {
-            v.push(guia("Seguridad Social", fmt::eur(s.v), Style::new(), fin));
+        let (irpf, supuesto) = self.irpf_supuesto.map_or((f.irpf, false), |x| (x, true));
+        let et = if r.con_renta { anios_reparto::et_irpf(&r).trim_start().trim_start_matches('−').trim_start() } else { "IRPF pagado por ti" };
+        v.push(paso("−", et, irpf, n, supuesto));
+        if supuesto {
+            v.push(Line::styled("    si es lo justo: apunta tus nóminas (n) para saberlo", gris));
         }
-        let n = v.len() as u16;
-        f.render_widget(Paragraph::new(v), debajo(r, y));
-        (y + n).min(r.height)
+        let queda = r2(f.queda - if supuesto { irpf } else { 0.0 });
+        let pasado = self.cache.anio.anio < fmt::anio_actual();
+        let st_queda = fuerte.fg(if queda < -DIF { tema::AVISO } else { tema::BIEN });
+        v.push(paso("=", if pasado { "te quedó" } else { "te queda" }, queda, st_queda, aprox || supuesto));
+        if r.especie > DIF {
+            v.push(Line::styled(format!("    de ello, {} en especie", fmt::eur(r.especie)), gris));
+        }
+        // Al mes, de media en los meses del bruto (con la Renta, solo si son los doce).
+        let mut mes = None;
+        if self.meses_bruto > 0 {
+            let m = self.meses_bruto;
+            let et = format!("{} al mes, de media{}", if pasado { "te quedó" } else { "te queda" }, if m == 12 { String::new() } else { format!(" ({m} meses)") });
+            mes = Some(v.len());
+            let cifra = format!("{}{}", if aprox || supuesto { "≈ " } else { "" }, fmt::eur(queda / m as f64));
+            v.push(en_banda(&et, cifra, fuerte.fg(tema::BIEN), fin));
+        }
+        if !compacto {
+            v.push(Line::from(""));
+        }
+        v.push(lo_que_pagas(irpf, empresa + tu_ss, if con_empresa { f.generado } else { bruto }));
+        (v, mes)
+    }
+
+    /// La escalera en `r` (con el fondo verde del mes, dos columnas más allá de las cifras). Devuelve las filas que
+    /// ocupa.
+    fn pintar_escalera(&self, f: &mut Frame, r: Rect, fin: u16, compacto: bool) -> u16 {
+        let (v, mes) = self.escalera(fin, compacto);
+        let alto = (v.len() as u16).min(r.height);
+        f.render_widget(Paragraph::new(v), Rect { height: alto, ..r });
+        if let Some(m) = mes.map(|m| m as u16).filter(|m| *m < alto) {
+            f.buffer_mut().set_style(Rect { y: r.y + m, height: 1, width: (fin + 2).min(r.width), ..r }, Style::new().bg(tema::SUAVE_BIEN));
+        }
+        alto
+    }
+
+    /// El detalle del año, en `w` columnas: lo de «tu sueldo» de Años (lo cotizado por grupos, cada uno con lo que
+    /// supone de tu base de cotización) y, debajo, de dónde salen esos % y, sin tus nóminas, lo que falta.
+    fn lineas_detalle(&self, w: usize) -> Vec<Fila> {
+        let Some((r, f)) = self.cuenta() else { return Vec::new() };
+        let gris = tema::apagado();
+        let mut v = filas(anios_reparto::sueldo(&f, &r, w));
+        let mut notas = Vec::new();
+        if r.ss_base > DIF {
+            notas.push(format!("Los % son lo cotizado entre tu base de cotización: {} en esos meses, según la Seguridad Social.", fmt::eur(r.ss_base)));
+        }
+        if let Some(x) = self.irpf_supuesto {
+            notas.push(format!(
+                "Aquí falta el IRPF que te retienen: no están tus nóminas apuntadas. Si es lo justo para tu sueldo, unos {}; y te quedarían unos {}.",
+                fmt::eur(x),
+                fmt::eur(r2(f.queda - x))
+            ));
+        }
+        for t in notas {
+            v.push(Fila::default());
+            v.extend(filas(parrafo(&t, w, gris)));
+        }
+        v
     }
 
     /// ¿Te retienen bien? Con la Renta, lo que salió; sin ella, lo que te tocaría por tus nóminas (y, aparte, con
@@ -284,16 +392,17 @@ impl Sueldo {
             filas
         };
         let mut alto = filas + if compacto { 0 } else { 1 };
-        // Dos columnas si caben (36 como poco cada una); si no, una debajo de otra.
-        let (izq, der) = if w >= 2 * 36 + HUECO {
-            let izq = ((w - HUECO) / 2).min(IZQUIERDA);
-            (izq, Some((izq + HUECO, (w - izq - HUECO).min(DERECHA))))
+        // Dos columnas si caben (la escalera y «¿te retienen bien?»); si no, una debajo de otra.
+        let (fin, der) = if w >= FIN_MIN + 2 + HUECO + DERECHA_MIN {
+            let fin = FIN.min(w - 2 - HUECO - DERECHA_MIN);
+            let x = fin + 2 + HUECO;
+            (fin, Some((x, (w - x).min(DERECHA))))
         } else {
-            (w.min(IZQUIERDA), None)
+            (FIN.min(w.saturating_sub(2)), None)
         };
         let resto = debajo(area, alto);
-        let h_izq = self.pintar_anio(f, Rect { width: izq, ..resto }, compacto);
-        let (lineas, supuestos) = self.retenido(der.map_or(izq, |d| d.1) as usize, compacto);
+        let h_izq = self.pintar_escalera(f, Rect { width: (fin + 2).min(w), ..resto }, fin, compacto);
+        let (lineas, supuestos) = self.retenido(der.map_or(fin, |d| d.1) as usize, compacto);
         let h_der = lineas.len() as u16;
         match der {
             Some((x, ancho)) => {
@@ -301,9 +410,10 @@ impl Sueldo {
                 alto += h_izq.max(h_der);
             }
             None => {
-                let r = debajo(resto, h_izq + 1);
+                let aire = if compacto { 0 } else { 1 };
+                let r = debajo(resto, h_izq + aire);
                 f.render_widget(Paragraph::new(lineas), r);
-                alto += h_izq + 1 + h_der;
+                alto += h_izq + aire + h_der;
             }
         }
         // Con qué se ha calculado, debajo y a lo ancho.
@@ -405,10 +515,12 @@ impl Sueldo {
             f.render_widget(Paragraph::new(v).wrap(Wrap { trim: false }), area);
             return;
         }
-        // Con poco alto, sin algunas filas de aire: que se vean unos cuantos meses.
-        let compacto = area.height < 24;
+        // Con poco alto, sin algunas filas de aire: que se vean unos cuantos meses (con lo de arriba en una columna,
+        // ocupa más).
+        let apilado = area.width < FIN_MIN + 2 + HUECO + DERECHA_MIN;
+        let compacto = area.height < 24 || (apilado && area.height < 34);
         let alto = self.pintar_arriba(f, area, compacto);
-        let resto = debajo(area, alto + 1);
+        let resto = debajo(area, alto + if compacto && apilado { 0 } else { 1 });
         if self.hay_meses() {
             // No más ancha que lo de arriba.
             self.dibujar_tabla(f, Rect { width: resto.width.min(ANCHO_TABLA), ..resto });
@@ -459,6 +571,15 @@ impl Pantalla for Sueldo {
 
         // Lo que haya abierto encima.
         let generacion = ctx.generacion;
+        // El detalle se hace con lo de la pantalla: se saca su ventana mientras tanto.
+        if let Modo::Detalle(ven) = &mut self.modo {
+            let mut ven = std::mem::take(ven);
+            let dentro = ventana(f, area, &format!("Tu sueldo de {}, en detalle", self.cache.anio.anio));
+            pie_ventana(f, area, linea_atajos(&[("↑↓", "desplazar"), ("Esc", "volver")]));
+            ven.dibujar(f, dentro, generacion, |w| self.lineas_detalle(w));
+            self.modo = Modo::Detalle(ven);
+            return;
+        }
         match &mut self.modo {
             Modo::Tabla => {}
             Modo::Mes(i, ven) => {
@@ -471,6 +592,7 @@ impl Pantalla for Sueldo {
                 ven.dibujar(f, dentro, generacion, |w| ventana_mes::lineas(&ctx.datos, m, w));
             }
             Modo::Form(fm, _) => fm.dibujar_ventana(f, area, 72),
+            Modo::Detalle(_) => {}
         }
     }
 
@@ -517,6 +639,12 @@ impl Pantalla for Sueldo {
                 }
                 return true;
             }
+            Modo::Detalle(ven) => {
+                if !ven.tecla(k) && matches!(k.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Backspace | KeyCode::Char('d')) {
+                    self.modo = Modo::Tabla;
+                }
+                return true;
+            }
             Modo::Tabla => {}
         }
         let hay = self.hay_meses();
@@ -531,6 +659,7 @@ impl Pantalla for Sueldo {
                 None => {}
             },
             KeyCode::Char('n') => self.apuntar(ctx, if hay { Some(self.sel) } else { None }),
+            KeyCode::Char('d') if self.reparto.is_some() => self.modo = Modo::Detalle(Ventana::default()),
             _ => return false,
         }
         true
@@ -540,12 +669,177 @@ impl Pantalla for Sueldo {
         match &self.modo {
             Modo::Form(..) => vec![("Tab ↓", "siguiente"), ("← →", "mes"), ("Ctrl+S", "guardar"), ("Esc", "cancelar")],
             Modo::Mes(..) => vec![("← →", "otro mes"), ("n", "nómina del mes"), ("↑↓", "desplazar"), ("Esc", "volver")],
-            Modo::Tabla if !self.hay_meses() => vec![("n", "apuntar nómina")],
+            Modo::Detalle(_) => vec![("↑↓", "desplazar"), ("Esc", "volver")],
             Modo::Tabla => {
-                let vacio = self.meses.get(self.sel).is_none_or(|m| m.vacio());
-                let n = if self.hay_nomina() { "cambiar nómina" } else { "apuntar nómina" };
-                vec![("↑↓", "mes"), ("Enter", if vacio { "apuntar nómina" } else { "ver el mes" }), ("n", n)]
+                let mut v = if self.hay_meses() {
+                    let vacio = self.meses.get(self.sel).is_none_or(|m| m.vacio());
+                    let n = if self.hay_nomina() { "cambiar nómina" } else { "apuntar nómina" };
+                    vec![("↑↓", "mes"), ("Enter", if vacio { "apuntar nómina" } else { "ver el mes" }), ("n", n)]
+                } else {
+                    vec![("n", "apuntar nómina")]
+                };
+                if self.reparto.is_some() {
+                    v.push(("d", "detalle"));
+                }
+                v
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::dominio::fmt::{self, r2};
+    use crate::dominio::renta::{Cuotas, Renta, Trabajo};
+    use crate::dominio::tgss::{ConceptoSs, Liquidacion};
+    use crate::dominio::{Datos, Nomina};
+    use crate::tui::prueba::{app_con, ir, pantalla, teclas};
+    use crate::tui::App;
+
+    /// La liquidación normal de un mes con un sueldo de `sueldo` en `empresa`, con los tipos de 2025 de un contrato
+    /// indefinido de oficina (inventada, con los nombres de concepto que da la Seguridad Social).
+    fn liquidacion(empresa: &str, sueldo: f64) -> Liquidacion {
+        let c = |concepto: &str, e: f64, t: f64| {
+            let (empresa, trabajador) = (r2(sueldo * e / 100.0), r2(sueldo * t / 100.0));
+            ConceptoSs { concepto: concepto.into(), base: sueldo, empresa, trabajador, total: r2(empresa + trabajador) }
+        };
+        let conceptos = vec![
+            c("CONTINGENCIAS COMUNES", 23.60, 4.70),
+            c("OTRAS COTIZACIONES", 6.30, 1.65),
+            c("ACCIDENTES DE TRABAJO Y ENFERMEDADES PROFESIONALES", 1.50, 0.0),
+            c("MECANISMO DE EQUIDAD INTERGENERACIONAL", 0.67, 0.13),
+        ];
+        let suma = |f: fn(&ConceptoSs) -> f64| r2(conceptos.iter().map(f).sum());
+        let (cuota_empresa, cuota_trabajador) = (suma(|c| c.empresa), suma(|c| c.trabajador));
+        Liquidacion { empresa: empresa.into(), tipo: "L00".into(), conceptos, cuota_empresa, cuota_trabajador, ..Default::default() }
+    }
+
+    /// Los meses `meses` del año `y`, liquidados por cada empresa con su sueldo al mes.
+    fn con_ss(d: &mut Datos, y: i32, meses: std::ops::RangeInclusive<u32>, empresas: &[(&str, f64)]) {
+        for m in meses {
+            d.tgss.nomina.meses.insert(format!("{y}-{m:02}"), empresas.iter().map(|(e, s)| liquidacion(e, *s)).collect());
+        }
+    }
+
+    /// Una Renta con solo sueldo (inventada): lo cobrado en dinero y en especie, tu Seguridad Social, lo retenido y
+    /// la cuota, todo en la base general.
+    fn renta(y: i32, dinerario: f64, especie: f64, ss: f64, retenciones: f64, cuota: f64) -> Renta {
+        let integros = r2(dinerario + especie);
+        let neto = r2(integros - ss - 2000.0);
+        let trabajo = Trabajo { dinerario, especie, integros, ss, neto: Some(neto), neto_reducido: Some(neto), retenciones: Some(retenciones) };
+        let cuotas = Cuotas { base_general: neto, liquidable_general: neto, general: cuota, integra: cuota, liquida: cuota, ..Default::default() };
+        Renta { ejercicio: y, trabajo: Some(trabajo), cuotas: Some(cuotas), cuota, resultado: r2(cuota - retenciones), pagos_cuenta: retenciones, ..Default::default() }
+    }
+
+    fn en(d: Datos, y: i32) -> App {
+        let mut a = app_con(d, std::path::Path::new("/nada"));
+        a.ctx.anio = y;
+        ir(&mut a, "Sueldo");
+        a
+    }
+
+    /// Para ver los casos: `VER=1 cargo test --lib empleo_sueldo -- --nocapture`.
+    fn ver(a: &mut App, w: u16, h: u16) -> String {
+        let p = pantalla(a, w, h);
+        if std::env::var("VER").is_ok() {
+            println!("{p}");
+        }
+        p
+    }
+
+    /// La línea de la escalera de `p` que empieza (sin contar los espacios) por `et`: sin el menú y sin la columna de
+    /// la derecha.
+    fn fila(p: &str, et: &str) -> String {
+        let p = crate::tui::prueba::sin_menu(p);
+        let izq = |l: &str| l.chars().take(super::FIN as usize + 2).collect::<String>().trim().to_string();
+        p.lines().map(izq).find(|l| l.starts_with(et)).unwrap_or_else(|| panic!("falta «{et}»:\n{p}"))
+    }
+
+    /// Lo tuyo solo de la Seguridad Social, en el año en curso (el caso de no tener ni Renta ni nóminas apuntadas):
+    /// la escalera de la calculadora con lo cotizado (≈) y, como no se sabe lo que te retienen, lo que le toca a tu
+    /// sueldo (≈, lo mismo que cuenta el Inicio). Lo de al mes, en los meses liquidados. Con «d», el detalle: lo
+    /// cotizado por grupos con su % de la base, y lo que faltaría con el IRPF. Las cifras, las mismas que en Inicio.
+    #[test]
+    fn solo_la_seguridad_social_del_anio_en_curso() {
+        let y = fmt::anio_actual();
+        let mut d = Datos::default();
+        con_ss(&mut d, y, 1..=10, &[("Empresa Inventada SL", 3000.0)]);
+        let irpf = crate::informe::prevision::retencion_justa(&d, y, &fmt::hoy(), 30000.0, 1944.0);
+        let mut a = en(d, y);
+        let p = ver(&mut a, 120, 40);
+        assert!(fila(&p, "coste para tu empresa").ends_with("≈ 39.621,00 €"), "{p}");
+        assert!(fila(&p, "− Seguridad Social pagada por la empresa").ends_with(" 9.621,00 €"), "{p}");
+        assert!(fila(&p, "= tu sueldo bruto").ends_with("≈ 30.000,00 €"), "{p}");
+        assert!(fila(&p, "− Seguridad Social pagada por ti").ends_with(" 1.944,00 €"), "{p}");
+        assert!(fila(&p, "− IRPF pagado por ti").ends_with(&format!("≈ {}", fmt::eur(irpf))), "lo que le toca a tu sueldo: {p}");
+        assert!(p.contains("si es lo justo: apunta tus nóminas (n)"), "{p}");
+        let queda = r2(30000.0 - 1944.0 - irpf);
+        assert!(fila(&p, "= te queda").ends_with(&format!("≈ {}", fmt::eur(queda))), "{p}");
+        assert!(fila(&p, "te queda al mes, de media (10 meses)").ends_with(&format!("≈ {}", fmt::eur(queda / 10.0))), "{p}");
+        assert!(p.contains("pagas el") && p.contains("d detalle"), "{p}");
+        teclas(&mut a, "d");
+        let det = ver(&mut a, 120, 40);
+        assert!(det.contains(&format!("Tu sueldo de {y}, en detalle")), "{det}");
+        for (et, cifra) in [("Pensiones, bajas y demás · 23,60 %", "7.080,00 €"), ("Accidentes de trabajo · 1,50 %", "450,00 €"), ("Pensiones, bajas y demás · 4,70 %", "1.410,00 €")] {
+            assert!(det.lines().any(|l| l.contains(et) && l.contains(cifra)), "falta {et}: {det}");
+        }
+        assert!(det.contains("base de cotización: 30.000,00 €") && det.contains(&format!("te quedarían unos {}", fmt::eur(queda))), "{det}");
+        teclas(&mut a, "<esc>");
+        assert!(!ver(&mut a, 120, 40).contains("en detalle"));
+        // En Inicio, lo mismo.
+        ir(&mut a, "Inicio");
+        let ini = ver(&mut a, 120, 40);
+        assert!(ini.contains("39.621,00 €") && ini.contains("9.621,00 €") && ini.contains("1.944,00 €"), "{ini}");
+    }
+
+    /// Con la Renta y la Seguridad Social, de dos empresas y con algo en especie: el IRPF, el de la Renta (con lo
+    /// retenido en el detalle); lo de al mes, en los doce meses. A 100 y a 80 columnas, una columna debajo de otra.
+    #[test]
+    fn con_la_renta_dos_empresas_y_especie() {
+        let y = fmt::anio_actual() - 1;
+        let mut d = Datos::default();
+        con_ss(&mut d, y, 1..=12, &[("Empresa Inventada SL", 2500.0), ("Otra Empresa de Prueba SA", 500.0)]);
+        d.lecturas.rentas.insert(y, renta(y, 35400.0, 600.0, 2332.80, 5600.0, 5450.0));
+        let mut a = en(d, y);
+        let p = ver(&mut a, 120, 40);
+        assert!(p.contains("en Empresa Inventada SL y Otra Empresa de Prueba SA, según tu Renta"), "{p}");
+        assert!(fila(&p, "coste para tu empresa").ends_with(" 47.545,20 €") && fila(&p, "= tu sueldo bruto").ends_with(" 36.000,00 €"), "{p}");
+        assert!(fila(&p, "− IRPF (el de tu Renta)").ends_with(" 5.450,00 €"), "{p}");
+        assert!(fila(&p, "= te quedó").ends_with(" 28.217,20 €") && p.contains("de ello, 600,00 € en especie"), "{p}");
+        assert!(fila(&p, "te quedó al mes, de media ").ends_with(" 2.351,43 €"), "en doce meses, sin decirlo: {p}");
+        assert!(p.contains("pagas el 41 % en impuestos (11 %) y cotizaciones (30 %)") && p.contains("¿te retuvieron bien?"), "{p}");
+        // Más estrecho, una columna debajo de otra y sin filas de aire: aún se ven tres meses (hasta el elegido).
+        let p = ver(&mut a, 100, 30);
+        assert!(p.contains("= te quedó") && p.contains("¿te retuvieron bien?") && ["octubre", "noviembre", "diciembre"].iter().all(|m| p.contains(m)), "{p}");
+        let p = ver(&mut a, 80, 24);
+        assert!(p.contains("coste para tu empresa") && p.contains("d detalle"), "{p}");
+        teclas(&mut a, "d");
+        let det = ver(&mut a, 100, 40);
+        assert!(det.contains("Lo que pagó tu empresa por ti") && det.contains("47.545,20 €") && det.contains("En tus nóminas te retuvieron 5.600,00 €"), "{det}");
+        assert!(det.contains("Desempleo, FOGASA y formación · 6,30 %") && det.contains("Desempleo, FOGASA y formación · 1,65 %"), "{det}");
+    }
+
+    /// Solo con la Renta (sin la Seguridad Social): desde el bruto, con tu Seguridad Social de la Renta y sin lo de
+    /// al mes (no se sabe en cuántos meses). Con tus nóminas apuntadas, lo retenido de verdad (sin «≈»).
+    #[test]
+    fn solo_la_renta_y_con_nominas() {
+        let y = fmt::anio_actual() - 2;
+        let mut d = Datos::default();
+        d.lecturas.rentas.insert(y, renta(y, 24000.0, 0.0, 1524.0, 3240.0, 3204.96));
+        let mut a = en(d, y);
+        let p = ver(&mut a, 120, 30);
+        assert!(!p.contains("coste para tu empresa") && !p.contains("al mes"), "{p}");
+        assert!(fila(&p, "tu sueldo bruto").ends_with(" 24.000,00 €") && fila(&p, "− Seguridad Social pagada por ti").ends_with(" 1.524,00 €"), "{p}");
+        assert!(fila(&p, "= te quedó").ends_with(" 19.271,04 €"), "{p}");
+        let y = fmt::anio_actual();
+        let mut d = Datos::default();
+        con_ss(&mut d, y, 1..=10, &[("Empresa Inventada SL", 3000.0)]);
+        for m in 1..=10 {
+            d.nominas.push(Nomina { id: format!("n{m}"), anio: y, empresa: "Empresa Inventada SL".into(), mes: m, dinerario: 3000.0, especie: 0.0, retenciones: 450.0, ss: 194.40, doc: String::new() });
+        }
+        let mut a = en(d, y);
+        let p = ver(&mut a, 120, 40);
+        assert!(fila(&p, "− IRPF pagado por ti").ends_with(" 4.500,00 €") && !p.contains("≈ 4.500") && !p.contains("si es lo justo"), "{p}");
+        assert!(fila(&p, "te queda al mes, de media (10 meses)").ends_with(" 2.355,60 €"), "{p}");
     }
 }

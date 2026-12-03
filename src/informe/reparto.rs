@@ -69,6 +69,8 @@ pub struct Reparto {
     pub sueldo: Option<(f64, f64)>,
     /// Lo cotizado por tu nómina, por grupos de conceptos: (nombre, tu empresa, tú).
     pub ss_grupos: Vec<(&'static str, f64, f64)>,
+    /// La base por la que se cotizó en esos meses (el sueldo de las liquidaciones): de ella salen los % de cada grupo.
+    pub ss_base: f64,
     /// Lo retenido de IRPF en tus nóminas (con Renta, lo que dice ella).
     pub irpf_retenido: Option<f64>,
     /// De lo que te queda del sueldo, lo que fue en especie.
@@ -172,6 +174,7 @@ pub fn reparto(d: &Datos, det: &Detalle, r: Option<&Renta>) -> Reparto {
         total,
         sueldo: (a.de(Concepto::Sueldo).abs() > DIF || empresa.abs() > DIF).then_some((a.de(Concepto::Sueldo), empresa)),
         ss_grupos: det.nomina.as_ref().filter(|n| n.con_nomina > 0).map(|n| n.grupos_con_algo().into_iter().map(|(nombre, _, p)| (nombre, p.empresa, p.trabajador)).collect()).unwrap_or_default(),
+        ss_base: det.nomina.as_ref().filter(|n| n.con_nomina > 0).map_or(0.0, |n| n.sueldo),
         irpf_retenido: det.irpf.nomina.filter(|x| x.abs() > DIF),
         especie: a.especie,
         tu_ss,

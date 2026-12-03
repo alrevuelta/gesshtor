@@ -136,7 +136,7 @@ fn resumen(f: &Fuente, sobre: &str, w: usize) -> Vec<Line<'static>> {
 }
 
 /// La etiqueta del IRPF de una fuente (con Renta).
-fn et_irpf(r: &Reparto) -> &'static str {
+pub(super) fn et_irpf(r: &Reparto) -> &'static str {
     match (r.fuentes.len() > 1, r.deducciones > DIF) {
         (true, true) => "  − IRPF (su parte, antes de deducciones)",
         (false, true) => "  − IRPF (antes de deducciones)",
@@ -150,7 +150,16 @@ fn con_total(r: &Reparto) -> bool {
     r.fuentes.len() > 1 || r.deducciones.abs() > DIF || r.ajustes.abs() > DIF
 }
 
-fn sueldo(f: &Fuente, r: &Reparto, w: usize) -> Vec<Line<'static>> {
+/// Un grupo de lo cotizado con lo que supone de tu base de cotización: «Pensiones, bajas y demás · 23,60 %» (sin la
+/// base, solo el nombre).
+fn con_pct(nombre: &str, x: f64, base: f64) -> String {
+    // Con dos decimales, como los tipos de la calculadora («23,60 %»).
+    if base > DIF { format!("{nombre} · {}", format!("{:.2} %", x / base * 100.0).replace('.', ",")) } else { nombre.to_string() }
+}
+
+/// «tu sueldo» del año: de lo que pagó tu empresa por ti a lo que te quedó, con lo cotizado por grupos y lo que supone
+/// cada uno de tu base (también el detalle de Empleo › Sueldo).
+pub(super) fn sueldo(f: &Fuente, r: &Reparto, w: usize) -> Vec<Line<'static>> {
     let (bruto, empresa) = r.sueldo.unwrap_or((f.generado, 0.0));
     let con_empresa = empresa > DIF;
     let mut p = pasos(w);
@@ -158,7 +167,7 @@ fn sueldo(f: &Fuente, r: &Reparto, w: usize) -> Vec<Line<'static>> {
         p.paso("Lo que pagó tu empresa por ti", negrita(), f.generado, "");
         p.paso("  − Seguridad Social que paga tu empresa", ss(), empresa, "−");
         for (nombre, e, _) in r.ss_grupos.iter().filter(|g| g.1.abs() > DIF) {
-            p.detalle(nombre, *e);
+            p.detalle(&con_pct(nombre, *e, r.ss_base), *e);
         }
         p.paso("= Tu sueldo bruto", negrita(), bruto, "");
     } else {
@@ -168,7 +177,7 @@ fn sueldo(f: &Fuente, r: &Reparto, w: usize) -> Vec<Line<'static>> {
     if tuya > DIF {
         p.paso("  − Tu Seguridad Social", ss(), tuya, "−");
         for (nombre, _, t) in r.ss_grupos.iter().filter(|g| g.2.abs() > DIF) {
-            p.detalle(nombre, *t);
+            p.detalle(&con_pct(nombre, *t, r.ss_base), *t);
         }
     }
     if f.irpf > DIF || r.irpf_retenido.is_some() {
@@ -484,6 +493,7 @@ mod tests {
             total,
             sueldo: Some((30000.0, 7100.0)),
             ss_grupos: vec![("Pensiones y bajas", 5700.0, 1450.0), ("Desempleo, FOGASA y formación", 1250.0, 500.0), ("Accidentes de trabajo y MEI", 150.0, 0.0)],
+            ss_base: 30000.0,
             irpf_retenido: Some(5100.0),
             especie: 0.0,
             tu_ss: (1950.0, 3500.0),
@@ -545,10 +555,11 @@ mod tests {
         ] {
             assert!(todo.contains(esperado), "falta «{esperado}»");
         }
-        // Cada paso, con su importe (sin porcentajes: solo el del resumen).
+        // Cada paso, con su importe; lo cotizado por grupos, también con lo que supone de la base de cotización.
         let fila = |et: &str| t.iter().find(|l| l.trim_start().starts_with(et)).unwrap_or_else(|| panic!("falta {et}")).clone();
         assert!(fila("− Seguridad Social que paga tu empresa").ends_with("−7.100,00 €"), "{}", fila("− Seguridad Social que paga tu empresa"));
-        assert!(fila("Pensiones y bajas").ends_with("5.700,00 €"), "{}", fila("Pensiones y bajas"));
+        assert!(fila("Pensiones y bajas · 19,00 %").ends_with("5.700,00 €"), "{}", fila("Pensiones y bajas"));
+        assert!(fila("Desempleo, FOGASA y formación · 1,67 %").ends_with("500,00 €"), "lo tuyo, sobre la misma base");
         // Con deducciones: cada fuente, antes de ellas; las deducciones, en el total.
         let mut r = con_todo();
         r.deducciones = 2000.0;
