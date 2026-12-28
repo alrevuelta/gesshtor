@@ -2,6 +2,7 @@
 //!
 //!     gesshtor --certificado RUTA [carpeta] [--sincronizar] [--todo]
 //!     gesshtor json FICHERO.pdf [AAAA_PP_MMM] | gesshtor json tgss [carpeta | --certificado RUTA]
+//!     gesshtor json texto RECIBO
 //!
 //! Sin certificado no se abre: con él (un .p12 / .pfx) se sabe quién eres y se trae lo último de Hacienda y la
 //! Seguridad Social (solo consulta). La carpeta es la de una persona (con datos.json) o una con varias personas en
@@ -26,6 +27,7 @@ const AYUDA: &str = "Uso: gesshtor --certificado RUTA [carpeta] [--sincronizar] 
   -V, --version    La versión y el commit del que sale este ejecutable.
 
 Uso: gesshtor json FICHERO.pdf [AAAA_PP_MMM] | gesshtor json tgss [carpeta | --certificado RUTA]
+     gesshtor json texto RECIBO
 
   json FICHERO.pdf    Lo que lee la app de un PDF de Hacienda, en JSON: lo mismo que guardaría
                       en fuentes/. No guarda nada. De qué es lo dice su nombre, como en
@@ -36,7 +38,11 @@ Uso: gesshtor json FICHERO.pdf [AAAA_PP_MMM] | gesshtor json tgss [carpeta | --c
                       certificado: lo que se trajo la última vez.
   json tgss --certificado RUTA
                       Lo trae ahora de la Seguridad Social con tu certificado (tus datos de
-                      autónomo y tus nóminas de los últimos meses) y lo enseña, sin guardarlo.";
+                      autónomo y tus nóminas de los últimos meses) y lo enseña, sin guardarlo.
+  json texto RECIBO   El texto de un recibo, por filas, leído en este equipo, sin internet, y lo
+                      que ha tardado (ms). De un PDF, el texto que lleva dentro (los escaneados,
+                      solo una imagen, todavía no); de una foto o captura (JPG, PNG, GIF o
+                      WebP), con OCR.";
 
 /// El aviso que se acepta antes de usar la app (la primera vez; ver `al_empezar`).
 const AVISO: &str = "AVISO IMPORTANTE
@@ -182,9 +188,9 @@ fn salir_con(e: &str) -> ! {
     std::process::exit(1);
 }
 
-/// `gesshtor json …`: el JSON de lo que lee la app de un PDF (sin guardarlo) o el de la Seguridad Social (el guardado
-/// o, con el certificado, el de ahora), para ver qué entiende. Sin certificado no sale a la red. ¿Ha salido bien? (un
-/// PDF que no se entiende, no)
+/// `gesshtor json …`: el JSON de lo que lee la app de un PDF (sin guardarlo), el de la Seguridad Social (el guardado
+/// o, con el certificado, el de ahora) o el texto de una foto con el OCR, para ver qué entiende. Sin certificado no
+/// sale a la red. ¿Ha salido bien? (un PDF que no se entiende, no)
 fn json(args: &[String]) -> Result<bool, String> {
     let mut salida = std::io::stdout();
     match args {
@@ -218,6 +224,14 @@ fn json(args: &[String]) -> Result<bool, String> {
             let ruta = almacen::ruta_fuentes(p).join("tgss.json");
             let txt = std::fs::read_to_string(&ruta).map_err(|_| format!("No hay {}: se crea al traer lo de la Seguridad Social con tu certificado (o al abrir con la app una carpeta de antes).", ruta.display()))?;
             writeln!(salida, "{}", txt.trim_end()).map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        [t, recibo] if t == "texto" => {
+            let bytes = std::fs::read(recibo).map_err(|e| format!("{recibo}: no se puede leer ({e})."))?;
+            let t0 = std::time::Instant::now();
+            let texto = gesshtor::ocr::texto(&bytes).map_err(|e| format!("{recibo}: {e}."))?;
+            let j = serde_json::json!({ "texto": texto, "ms": t0.elapsed().as_millis() as u64 });
+            writeln!(salida, "{}", serde_json::to_string_pretty(&j).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             Ok(true)
         }
         [pdf, como @ ..] if pdf.to_lowercase().ends_with(".pdf") && como.len() <= 1 => {
