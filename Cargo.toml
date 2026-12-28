@@ -7,14 +7,22 @@ edition = "2024"
 chrono = "0.4.45"
 # Para abrir las fotos que lee el OCR (`ocr`).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# Los datos de un recibo con el modelo ajustado (GGUF): llama.cpp (C++), compilado dentro; en el Mac, con Metal. La
+# versión con la que se midió el modelo. Sin OpenMP (en Linux musl no se enlazaría). Ver `src/lector`.
+llama-cpp-2 = { version = "=0.1.161", default-features = false }
 # El OCR local: PP-OCR con el motor MNN (C++), en la CPU. Ver `src/ocr`.
 ocr-rs = "=2.4.1"
 p12-keystore = "0.4"
 pdfplumber = "0.4.1"
 ratatui = "0.30"
+# Para el esquema de los datos de un recibo (`lector::esquema`, igual que en Python).
+regex = "1"
 rpassword = "7"
+# La huella del modelo que se baja (`lector::descarga`).
+sha2 = "0.10"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+unicode-normalization = "0.1"
 ureq = { version = "3", default-features = false, features = ["rustls", "cookies", "gzip"] }
 x509-parser = "0.18"
 
@@ -24,9 +32,9 @@ inherits = "release"
 lto = true
 codegen-units = 1
 strip = true
-# Lo más pequeño (≈ 42-46 MB: 31 son los modelos del OCR; sin él eran ≈ 4,9 MB). Sin `panic = "abort"`: un PDF raro
-# que haga fallar al lector de PDF tiene que quedar como «no se ha podido leer» (`lectura::leer_uno` lo recoge), no
-# cerrar la app.
+# Lo más pequeño (≈ 51-54 MB: 31 son los modelos del OCR y ≈ 7-10, llama.cpp; sin ellos eran ≈ 4,9 MB; el modelo que
+# saca los datos va aparte). Sin `panic = "abort"`: un PDF raro que haga fallar al lector de PDF tiene que quedar como
+# «no se ha podido leer» (`lectura::leer_uno` lo recoge), no cerrar la app.
 opt-level = "z"
 
 # Las dependencias (ratatui, pdfplumber) optimizadas también al desarrollar: las pruebas van mucho más rápidas.

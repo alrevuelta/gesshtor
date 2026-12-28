@@ -236,13 +236,15 @@ añadir un modelo con casillas: un `modelo_XXX.rs` con su `impl Formulario`, su 
 - **PDF**: se leen en segundo plano y en paralelo la primera vez (unos 130 ms para 40 PDF) y lo leído va a
   `fuentes/`; después arrancar es inmediato (≈ 20 ms hasta ver la pantalla). Se relee solo lo que cambia (otro
   nombre u otra huella) y todo al subir `VERSION_LECTOR`.
-- **Para ver qué entiende la app** (sin certificado, no sale a la red):
+- **Para ver qué entiende la app** (sin certificado, no sale a la red; solo `json gasto`, la primera vez, para bajar el
+  modelo):
 
   ```sh
   gesshtor json justificantes/2025_1T_303_CSV.pdf   # lo que lee de ese PDF (o por qué no), sin guardar nada
   gesshtor json renta.pdf 2024_0A_100               # uno con otro nombre: diciendo de qué es
   gesshtor json tgss [carpeta]                      # lo de la Seguridad Social guardado (fuentes/tgss.json)
   gesshtor json texto tique.jpg                     # el texto de un recibo (PDF o foto), leído en este equipo
+  gesshtor json gasto tique.jpg                     # sus datos (número, fecha, NIF, IVA, total…), con el modelo ajustado
   ```
 
   Lo demás está en `fuentes/`, tal cual. Si un PDF no se entiende, `json` sale con el código 2 y escribe aparte (en la

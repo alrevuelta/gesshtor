@@ -2,7 +2,7 @@
 //!
 //!     gesshtor --certificado RUTA [carpeta] [--sincronizar] [--todo]
 //!     gesshtor json FICHERO.pdf [AAAA_PP_MMM] | gesshtor json tgss [carpeta | --certificado RUTA]
-//!     gesshtor json texto RECIBO
+//!     gesshtor json texto RECIBO | gesshtor json gasto RECIBO [MODELO.gguf]
 //!
 //! Sin certificado no se abre: con él (un .p12 / .pfx) se sabe quién eres y se trae lo último de Hacienda y la
 //! Seguridad Social (solo consulta). La carpeta es la de una persona (con datos.json) o una con varias personas en
@@ -27,9 +27,9 @@ const AYUDA: &str = "Uso: gesshtor --certificado RUTA [carpeta] [--sincronizar] 
   -V, --version    La versión y el commit del que sale este ejecutable.
 
 Uso: gesshtor json FICHERO.pdf [AAAA_PP_MMM] | gesshtor json tgss [carpeta | --certificado RUTA]
-     gesshtor json texto RECIBO
+     gesshtor json texto RECIBO | gesshtor json gasto RECIBO [MODELO.gguf]
 
-  json FICHERO.pdf    Lo que lee la app de un PDF de Hacienda, en JSON: lo mismo que guardaría
+  json FICHERO.pdf   Lo que lee la app de un PDF de Hacienda, en JSON: lo mismo que guardaría
                       en fuentes/. No guarda nada. De qué es lo dice su nombre, como en
                       justificantes/ (2025_1T_303_CSV.pdf); si se llama de otra forma, dilo
                       detrás: gesshtor json renta.pdf 2025_0A_100. Si no lo entiende, sale
@@ -42,7 +42,14 @@ Uso: gesshtor json FICHERO.pdf [AAAA_PP_MMM] | gesshtor json tgss [carpeta | --c
   json texto RECIBO   El texto de un recibo, por filas, leído en este equipo, sin internet, y lo
                       que ha tardado (ms). De un PDF, el texto que lleva dentro (los escaneados,
                       solo una imagen, todavía no); de una foto o captura (JPG, PNG, GIF o
-                      WebP), con OCR.";
+                      WebP), con OCR.
+  json gasto RECIBO [MODELO.gguf]
+                      Los datos de un recibo (tipo, número, fecha, proveedor, NIF, IVA,
+                      total…), sacados de su texto en este equipo con el modelo ajustado, sin
+                      mandar el recibo a ningún sitio. Si «aceptado» es false, hay que
+                      revisarlo a mano («motivo» dice por qué). Y lo que ha tardado cada paso
+                      (ms). El modelo (397 MB) se baja de Hugging Face la primera vez y se
+                      guarda en la caché del equipo; o dile cuál usar.";
 
 /// El aviso que se acepta antes de usar la app (la primera vez; ver `al_empezar`).
 const AVISO: &str = "AVISO IMPORTANTE
@@ -188,9 +195,33 @@ fn salir_con(e: &str) -> ! {
     std::process::exit(1);
 }
 
+/// La ruta del modelo que lee los recibos: si aún no está en el equipo, lo baja ahora (la primera vez), contando por
+/// la salida de errores cuánto lleva (la salida es para el JSON).
+fn modelo_bajado() -> Result<PathBuf, String> {
+    use gesshtor::lector::descarga::{asegurar, MODELO};
+    let terminal = std::io::stderr().is_terminal();
+    let mut ultimo = None;
+    let ruta = asegurar(&MODELO, |bajado, total| {
+        let pc = bajado * 100 / total.max(1);
+        if ultimo.is_none() {
+            eprintln!("Bajando el modelo que lee los recibos ({} MB, solo esta vez)…", (total + 500_000) / 1_000_000);
+        }
+        if terminal && ultimo != Some(pc) {
+            eprint!("\r  {pc} %");
+        }
+        ultimo = Some(pc);
+    })
+    .map_err(|e| format!("{e}."))?;
+    if ultimo.is_some() {
+        eprintln!("{}Guardado en {}.", if terminal { "\r" } else { "" }, ruta.display());
+    }
+    Ok(ruta)
+}
+
 /// `gesshtor json …`: el JSON de lo que lee la app de un PDF (sin guardarlo), el de la Seguridad Social (el guardado
-/// o, con el certificado, el de ahora) o el texto de una foto con el OCR, para ver qué entiende. Sin certificado no
-/// sale a la red. ¿Ha salido bien? (un PDF que no se entiende, no)
+/// o, con el certificado, el de ahora), el texto de un recibo o sus datos con el modelo, para ver qué entiende. Sin
+/// certificado no sale a la red, salvo para bajar el modelo la primera vez. ¿Ha salido bien? (un PDF que no se
+/// entiende, no)
 fn json(args: &[String]) -> Result<bool, String> {
     let mut salida = std::io::stdout();
     match args {
@@ -231,6 +262,23 @@ fn json(args: &[String]) -> Result<bool, String> {
             let t0 = std::time::Instant::now();
             let texto = gesshtor::ocr::texto(&bytes).map_err(|e| format!("{recibo}: {e}."))?;
             let j = serde_json::json!({ "texto": texto, "ms": t0.elapsed().as_millis() as u64 });
+            writeln!(salida, "{}", serde_json::to_string_pretty(&j).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        [g, recibo, modelo @ ..] if g == "gasto" && modelo.len() <= 1 => {
+            let bytes = std::fs::read(recibo).map_err(|e| format!("{recibo}: no se puede leer ({e})."))?;
+            let modelo = match modelo.first() {
+                Some(m) => PathBuf::from(m),
+                None => modelo_bajado()?,
+            };
+            let ms = |t: std::time::Instant| t.elapsed().as_millis() as u64;
+            let t = std::time::Instant::now();
+            let texto = gesshtor::ocr::texto(&bytes).map_err(|e| format!("{recibo}: {e}."))?;
+            let (ms_texto, t) = (ms(t), std::time::Instant::now());
+            let lector = gesshtor::lector::Lector::cargar(&modelo).map_err(|e| format!("{e}."))?;
+            let (ms_cargar, t) = (ms(t), std::time::Instant::now());
+            let mut j = lector.datos(&texto).map_err(|e| format!("{recibo}: {e}."))?;
+            j["ms"] = serde_json::json!({ "texto": ms_texto, "cargar_modelo": ms_cargar, "modelo": ms(t) });
             writeln!(salida, "{}", serde_json::to_string_pretty(&j).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             Ok(true)
         }

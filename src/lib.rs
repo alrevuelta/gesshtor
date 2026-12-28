@@ -10,7 +10,8 @@
 //! - `red`: lo que comparten todos: el certificado y la conexión.
 //! - `sincronizar`: traer lo último de las dos con el certificado.
 //! - `clasificar`: si lo enciendes, Claude Haiku dice qué son los documentos que arrastras y saca sus datos.
-//! - `ocr`: leer el texto de una foto o una captura en el propio equipo, sin internet.
+//! - `ocr`: leer el texto de un recibo (PDF, foto o captura) en el propio equipo, sin internet.
+//! - `lector`: sacar sus datos (número, fecha, NIF, IVA, total…) con el modelo ajustado, también en el propio equipo.
 //! - `informe`: las cifras que enseñan las pantallas.
 //! - `tui`: la app de terminal.
 // El `Error` de lo que no se entiende lleva todo su informe (`dominio::fallo`): es grande a propósito, y solo se crea
@@ -21,6 +22,7 @@ pub mod clasificar;
 pub mod dominio;
 pub mod hacienda;
 pub mod informe;
+pub mod lector;
 pub mod ocr;
 pub mod red;
 pub mod sincronizar;

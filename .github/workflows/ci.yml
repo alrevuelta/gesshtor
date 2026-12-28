@@ -33,7 +33,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # El OCR (ocr-rs) hace sus enlaces con C++ con bindgen, que necesita libclang: para las pruebas y clippy en Linux.
+      # El OCR (ocr-rs) y llama.cpp (llama-cpp-2) hacen sus enlaces con C++ con bindgen, que necesita libclang: para las
+      # pruebas y clippy en Linux.
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libclang-dev
       # Para una release, la versión que dice la app es la de su etiqueta (v0.1.1 → 0.1.1).
@@ -55,8 +56,8 @@ jobs:
         run: cargo test
       - if: matrix.nombre != 'linux-x86_64'
         run: cargo build --profile dist --target ${{ matrix.target }}
-      # Linux: un ejecutable estático (musl), que sirve en cualquier distribución. El OCR lleva C++ (el motor MNN), y
-      # Ubuntu no tiene C++ para musl: se compila en Alpine, que es musl de serie.
+      # Linux: un ejecutable estático (musl), que sirve en cualquier distribución. El OCR (el motor MNN) y llama.cpp son
+      # C++, y Ubuntu no tiene C++ para musl: se compila en Alpine, que es musl de serie.
       # - Con el Rust de Alpine, los programas que corren al compilar quedan dinámicos (bindgen tiene que cargar
       #   libclang) y el ejecutable, estático (+crt-static).
       # - ocr-rs pide libstdc++ dinámica: en /tmp/cxx solo está la estática, y el enlazador la coge de ahí (si no, el
