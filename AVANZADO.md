@@ -11,7 +11,7 @@ CI de GitHub (`.github/workflows/ci.yml`) en cada push, después de pasar las pr
 ejecución, en «Artifacts». Para una release, créala en GitHub con su etiqueta («v0.1.1») y publícala: el CI compila
 para cada sistema y le sube los ejecutables y su `SHA256SUMS` (unos minutos; mientras, `install.sh` no los
 encuentra). La versión que dice la app (`gesshtor --version`) es la de la etiqueta: no hace falta tocar
-`Cargo.toml`. En Windows no se pasan las pruebas (dos dan por hecho las rutas con «/»). El de Linux es estático (musl): sirve en cualquier distribución. No están firmados: en Mac, si lo
+`Cargo.toml`. En Windows no se pasan las pruebas (dos dan por hecho las rutas con «/»). El de Linux es estático (musl): sirve en cualquier distribución (se compila en Alpine, porque el OCR lleva C++). No están firmados: en Mac, si lo
 bajas con el navegador (con `install.sh` no pasa), quítale el bloqueo con `xattr -d com.apple.quarantine gesshtor`;
 en Windows, SmartScreen avisa la primera vez.
 
@@ -242,6 +242,7 @@ añadir un modelo con casillas: un `modelo_XXX.rs` con su `impl Formulario`, su 
   gesshtor json justificantes/2025_1T_303_CSV.pdf   # lo que lee de ese PDF (o por qué no), sin guardar nada
   gesshtor json renta.pdf 2024_0A_100               # uno con otro nombre: diciendo de qué es
   gesshtor json tgss [carpeta]                      # lo de la Seguridad Social guardado (fuentes/tgss.json)
+  gesshtor json texto tique.jpg                     # el texto de un recibo (PDF o foto), leído en este equipo
   ```
 
   Lo demás está en `fuentes/`, tal cual. Si un PDF no se entiende, `json` sale con el código 2 y escribe aparte (en la

@@ -33,8 +33,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - if: matrix.target == 'x86_64-unknown-linux-musl'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # El OCR (ocr-rs) hace sus enlaces con C++ con bindgen, que necesita libclang: para las pruebas y clippy en Linux.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
       # Para una release, la versión que dice la app es la de su etiqueta (v0.1.1 → 0.1.1).
       - if: github.event_name == 'release'
         run: echo "GESSHTOR_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
@@ -52,9 +53,35 @@ jobs:
           fi
       - if: matrix.pruebas && hashFiles('pruebas/**') != ''
         run: cargo test
-      - run: cargo build --profile dist --target ${{ matrix.target }}
-      - if: matrix.pruebas
-        run: target/${{ matrix.target }}/dist/gesshtor --version
+      - if: matrix.nombre != 'linux-x86_64'
+        run: cargo build --profile dist --target ${{ matrix.target }}
+      # Linux: un ejecutable estático (musl), que sirve en cualquier distribución. El OCR lleva C++ (el motor MNN), y
+      # Ubuntu no tiene C++ para musl: se compila en Alpine, que es musl de serie.
+      # - Con el Rust de Alpine, los programas que corren al compilar quedan dinámicos (bindgen tiene que cargar
+      #   libclang) y el ejecutable, estático (+crt-static).
+      # - ocr-rs pide libstdc++ dinámica: en /tmp/cxx solo está la estática, y el enlazador la coge de ahí (si no, el
+      #   ejecutable sale roto y se cae al arrancar). Como queda detrás de libc, libc.a otra vez al final.
+      # - MNN, el oficial (3.4.1), compilado ahí mismo.
+      # Se deja donde lo buscan los pasos de después.
+      - if: matrix.nombre == 'linux-x86_64'
+        run: |
+          docker run --rm -v "$PWD":/w -w /w -e GESSHTOR_VERSION -e GESSHTOR_COMMIT alpine:3.23 sh -c '
+            apk add --no-cache rust cargo g++ cmake make git linux-headers clang-dev > /dev/null &&
+            mkdir -p /tmp/cxx && ln -s /usr/lib/libstdc++.a /tmp/cxx/ &&
+            RUSTFLAGS="-C target-feature=+crt-static -L native=/tmp/cxx" cargo rustc --profile dist \
+              --target x86_64-alpine-linux-musl --features ocr-rs/build-mnn-from-source --bin gesshtor \
+              -- -C link-arg=/usr/lib/libc.a'
+          sudo chown -R "$(id -u):$(id -g)" target
+          mkdir -p target/${{ matrix.target }}/dist
+          cp target/x86_64-alpine-linux-musl/dist/gesshtor target/${{ matrix.target }}/dist/
+          # Estático de verdad: sin ninguna biblioteca que buscar en el sistema.
+          if readelf -d target/${{ matrix.target }}/dist/gesshtor | grep NEEDED; then exit 1; fi
+      # Que el ejecutable que se reparte arranca y lee una foto (con el OCR) y un PDF (el de Mac Intel no corre en este Mac).
+      - if: matrix.nombre != 'macos-x86_64'
+        run: |
+          target/${{ matrix.target }}/dist/gesshtor --version
+          target/${{ matrix.target }}/dist/gesshtor json texto pruebas/ocr/tique.jpg | grep -q 62132633L
+          target/${{ matrix.target }}/dist/gesshtor json texto pruebas/ocr/factura.pdf | grep -q A46463303
       # En un .tar.gz (Linux y Mac), para que siga siendo ejecutable al descargarlo; en Windows, un .zip.
       - name: Empaquetar
         run: |
