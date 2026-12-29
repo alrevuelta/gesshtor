@@ -111,16 +111,18 @@ impl Local {
         Ok(Local { url: url.to_string(), clave })
     }
 
-    /// El ordenador al que va (`127.0.0.1:8080`).
+    /// El ordenador al que va (`127.0.0.1:8080`), sin el usuario y la contraseña si la dirección los lleva
+    /// (`http://yo:clave@servidor`).
     pub fn host(&self) -> &str {
-        self.url.split("://").nth(1).unwrap_or_default().split(['/', '?', '#']).next().unwrap_or_default()
+        let h = self.url.split("://").nth(1).unwrap_or_default().split(['/', '?', '#']).next().unwrap_or_default();
+        h.rsplit_once('@').map_or(h, |(_, h)| h)
     }
 
     /// ¿Es este ordenador? (localhost, 127.x.x.x o ::1): entonces lo que arrastras no sale de él.
     pub fn en_este_ordenador(&self) -> bool {
         let h = self.host();
         let h = if let Some(r) = h.strip_prefix('[') { r.split(']').next().unwrap_or_default() } else { h.rsplit_once(':').map_or(h, |(a, _)| a) };
-        h.eq_ignore_ascii_case("localhost") || h.starts_with("127.") || h == "::1"
+        h.eq_ignore_ascii_case("localhost") || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
     }
 }
 
@@ -465,6 +467,9 @@ mod tests {
         let en = |u: &str| Local::con(u, None).unwrap().en_este_ordenador();
         assert!(en("http://127.0.0.1:8080/v1/") && en("http://localhost:8080/v1") && en("http://[::1]:8080/v1") && en("http://127.0.0.1/v1"));
         assert!(!en("http://192.168.0.21:8080/v1") && !en("https://modelo.example.com:8080/v1") && !en("http://localhost.example.com/v1"));
+        // Lo que solo lo parece: un nombre que empieza por «127.» o un usuario «localhost» delante de otro servidor.
+        assert!(!en("http://127.example.com/v1") && !en("http://localhost:8080@example.com/v1"));
+        assert_eq!(Local::con("http://yo:clave@127.0.0.1:8080/v1", None).unwrap().host(), "127.0.0.1:8080");
         assert_eq!(Local::con("http://127.0.0.1:8080/v1/", None).unwrap().url, "http://127.0.0.1:8080/v1");
     }
 
