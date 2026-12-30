@@ -140,6 +140,24 @@ mod tests {
         assert!(n >= 10);
     }
 
+    /// El nombre del emisor en dos o tres líneas, con el cliente en la otra columna: está, y no hay que avisar. Uno
+    /// inventado, a medias o con los trozos desordenados, sí.
+    #[test]
+    fn emisor_en_varias_lineas() {
+        let motivo = |p: &str, t: &str| {
+            let r = serde_json::json!({"t": "factura", "p": p, "n": "F1", "f": "01/07/2026", "tot": "60,00€"}).to_string();
+            esquema::procesa(&r, &format!("Factura F1   01/07/2026\n{t}\nTOTAL   60,00€"))["motivo"].as_str().unwrap().to_string()
+        };
+        let dos = "CARDO & ESTELA ASESORES,   Cliente\nS.L.   MIRTO, S.L.\nCalle Alta 1   Calle Baja 2";
+        assert_eq!(motivo("CARDO & ESTELA ASESORES, S.L.", dos), "ok");
+        assert_eq!(motivo("Cardo & Estela Asesores, S.L.", &format!("Emisor: {dos}")), "ok");
+        assert_eq!(motivo("CARDO & ESTELA ASESORES, S.L.", "CARDO & ESTELA   Cliente\nASESORES,   MIRTO\nS.L.   Calle"), "ok");
+        for malo in ["CARDO & ESTELA ASESORES, S.A.", "NOGAL & ESTELA ASESORES, S.L.", "CARDO & ESTELA Cliente", "S.L. CARDO & ESTELA ASESORES,"] {
+            assert_eq!(motivo(malo, dos), "no_en_ocr:p", "{malo}");
+        }
+        assert_eq!(motivo("CARDO & ESTELA ASESORES, S.L.", "CARDO & ESTELA ASESORES,   Cliente\nCalle Alta 1\nS.L."), "no_en_ocr:p");
+    }
+
     /// Con el modelo de verdad (no está en el repositorio): `GESSHTOR_MODELO=ruta.gguf cargo test -- --ignored lector`.
     /// Lee la factura de prueba (dos tipos de IVA). Un texto enorme sin sentido (cada cifra es un token) no rompe el
     /// programa ni se da por bueno; y lo que no es una factura ni un tique, lo dice.

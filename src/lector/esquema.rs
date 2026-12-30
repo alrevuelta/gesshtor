@@ -604,7 +604,25 @@ fn presente(clave: &str, valor: &str, texto: &str, n: &str, nums: &mut Option<Ha
             return conjunto.contains(&clave4(v)) || n.contains(&norm(valor));
         }
     }
-    n.contains(&norm(valor))
+    n.contains(&norm(valor)) || (clave == "proveedor" && en_varias_lineas(&norm(valor), texto))
+}
+
+/// ¿El nombre está partido en dos o tres líneas, con otra columna por medio? («ACME ASESORES,   Cliente» y debajo
+/// «S.L.   OTRA, S.A.»). Cada trozo tiene que estar en una columna, en orden y en líneas seguidas.
+fn en_varias_lineas(nombre: &str, texto: &str) -> bool {
+    let filas: Vec<Vec<String>> = texto.lines().map(|l| l.split("   ").map(norm).filter(|c| !c.is_empty()).collect()).collect();
+    // Lo que queda del nombre tiene que empezar en la fila `i`.
+    fn sigue(resto: &str, filas: &[Vec<String>], i: usize, quedan: usize) -> bool {
+        filas.get(i).is_some_and(|f| {
+            f.iter().any(|c| {
+                c.starts_with(resto) || (quedan > 0 && resto.strip_prefix(c.as_str()).is_some_and(|r| sigue(r, filas, i + 1, quedan - 1)))
+            })
+        })
+    }
+    // El primer trozo puede ir detrás de un rótulo («Emisor: ACME ASESORES,»); de menos de 4 letras no vale.
+    nombre.char_indices().skip(4).any(|(k, _)| {
+        filas.iter().enumerate().any(|(i, f)| f.iter().any(|c| c.ends_with(&nombre[..k])) && sigue(&nombre[k..], &filas, i + 1, 1))
+    })
 }
 
 /// Filtro de revisión: (true, "ok") si el resultado pasa todas las comprobaciones baratas; si no, (false, motivo).

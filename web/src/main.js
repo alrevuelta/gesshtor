@@ -23,8 +23,6 @@ const MOTIVO = {
 };
 const DATO = { p: "quién la emite", pn: "el NIF de quien la emite", n: "el número", tot: "el total", f: "la fecha", cnif: "el NIF del cliente" };
 
-const PREGUNTA = "Tipo de documento";
-$("pregunta").textContent = PREGUNTA;
 let ultimo, ocupado = false;
 
 /** Lo que pasa ahora. `parte`: de 0 a 1, lo que va cargado; `leyendo`, sin saber cuánto falta; sin ella, nada. */
@@ -32,13 +30,13 @@ function estado(t, { mal = false, parte } = {}) {
   $("estado").textContent = t;
   $("estado").classList.toggle("mal", mal);
   $("barra").classList.toggle("leyendo", parte === "leyendo");
-  $("barra").style.visibility = parte == null ? "hidden" : "";
+  $("barra").hidden = parte == null;
   $("barra").firstElementChild.style.width = typeof parte === "number" ? `${100 * parte}%` : "";
 }
 
 const lector = cargar((t, parte) => estado(ocupado ? `${t} Tu archivo se leerá solo al terminar.` : t, { parte }), { cpu: new URLSearchParams(location.search).has("cpu") });
 lector.then(
-  (l) => !ocupado && estado(l.gpu ? "Listo: ya puedes soltar tu archivo." : "Listo: ya puedes soltar tu archivo. Este navegador no deja usar la gráfica: irá más lento."),
+  (l) => !ocupado && estado(l.gpu ? "" : "Este navegador no deja usar la gráfica: irá más lento."),
   (e) => estado(`No se ha podido cargar el modelo: ${e.message}`, { mal: true }),
 );
 window.lector = lector; // para las pruebas
@@ -83,8 +81,18 @@ function cuentas(c) {
   ];
 }
 
-/** Enciende el tipo de documento que es; con null, ninguno. */
-const marcar = (t) => document.querySelectorAll(".tipo").forEach((x) => x.setAttribute("aria-current", x.dataset.t === t));
+/** Qué documento es y qué supone para ti: `[título, explicación]`. */
+function tipo(c, s, t) {
+  if (t === "otra") return ["No parece una factura ni un tique", "No se ha sacado ningún dato."];
+  if (t === "emitida") return ["Factura emitida", "La haces tú a un cliente. Es un ingreso."];
+  if (t === "tique") {
+    const gasto = "Es un gasto, pero su IVA no se deduce.";
+    if (c.tipo === "tique") return ["Tique", gasto];
+    return s.sentido ? ["Factura sin tu NIF", gasto] : ["Factura sin el NIF del cliente", `${gasto} Si la has hecho tú, pon tu NIF arriba.`];
+  }
+  return ["Factura recibida", !s.sentido ? "Es un gasto. Si la has hecho tú, pon tu NIF arriba."
+    : s.porque.startsWith("Supuesto") ? "No sales en ella: se da por recibida, como un gasto." : "Te la hacen a ti. Es un gasto."];
+}
 
 function pintar() {
   if (!ultimo) return;
@@ -94,11 +102,10 @@ function pintar() {
   const tique = sinNif(c, s.sentido);
   const t = noVale ? "otra" : tique ? "tique" : (s.sentido ?? "recibida");
 
-  marcar(t);
-  const supuesto = !tique && s.porque.startsWith("Supuesto");
-  $("pregunta").textContent = noVale || (tique && c.tipo === "tique") ? PREGUNTA
-    : tique ? (s.sentido ? "Es una factura, pero no lleva tu NIF." : "Es una factura, pero no lleva el NIF del cliente. Si la has hecho tú, pon el tuyo arriba.")
-    : !s.sentido ? "Sin tu NIF, se da por recibida." : supuesto ? "No sales en esta factura: se da por recibida." : PREGUNTA;
+  const [titulo, detalle] = tipo(c, s, t);
+  $("tipo").className = t;
+  $("tipo").querySelector("h2").textContent = titulo;
+  $("tipo").querySelector("p").textContent = detalle;
 
   const k = motivo.startsWith("no_en_ocr:") ? motivo.slice(10) : null;
   const repaso = noVale ? "" : repasar(c);
@@ -125,7 +132,7 @@ function pintar() {
     ["País del emisor", pais],
     ["Domicilio del cliente", c.cliente_domicilio],
     ["Criterio de caja", c.criterio_caja && "Sí"],
-  ]), h("pre", ultimo.texto)));
+  ]), h("pre", ultimo.texto)), h("details", h("summary", "Respuesta del modelo"), h("pre", ultimo.respuesta)));
 }
 
 async function leer(f) {
@@ -133,8 +140,6 @@ async function leer(f) {
   ocupado = true;
   ultimo = null;
   $("resultado").classList.add("viejo"); // lo anterior se queda, apagado, hasta que esté lo nuevo
-  $("pregunta").textContent = PREGUNTA;
-  marcar(null);
   const doc = vista(f).catch(() => null);
   try {
     const l = await lector;
@@ -144,8 +149,8 @@ async function leer(f) {
     $("vista").replaceChildren(...(v ? [v] : []));
     ultimo.campos ??= {};
     estado("");
-    pintar();
     $("resultado").hidden = false;
+    pintar();
   } catch (e) {
     console.error(e);
     $("resultado").hidden = true;
