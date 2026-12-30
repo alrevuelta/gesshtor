@@ -1,0 +1,21 @@
+# Lo que la web comparte con gesshtor (mismos ficheros, sin copiarlos), compilado para el navegador.
+[package]
+name = "nucleo"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pdfplumber = "0.4.1"
+regex = "1"
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+unicode-normalization = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

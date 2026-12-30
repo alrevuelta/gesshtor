@@ -1,0 +1,6 @@
+node_modules/
+dist/
+nucleo/target/
+# Lo que baja o compila preparar.sh.
+public/*
+!public/sw.js

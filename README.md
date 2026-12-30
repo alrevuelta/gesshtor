@@ -4,6 +4,9 @@
 * Acceder a toda la información de Hacienda y Seguridad Social en un único *dashboard*.
 * Llevar la contabilidad de nóminas del año en curso y pasados para anticiparse a la retención en la renta.
 * Emitir facturas y contabilizar gastos para autónomos, calcular IVA, ver cuotas. Arrastra una factura o un tique (PDF o foto) al terminal y la app lo lee, en tu ordenador, sin mandarlo a nadie, y lo apunta: como gasto o, si la factura la emitiste tú, como ingreso.
+
+Prueba el lector de facturas en el navegador, sin instalar nada: https://alrevuelta.github.io/gesshtor/ ([`web/`](web/)).
+
 # uso
 
 ```sh

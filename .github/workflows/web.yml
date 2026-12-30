@@ -1,0 +1,42 @@
+name: web
+# La web para probar el lector (web/), en GitHub Pages. En Settings › Pages, «Source» tiene que ser «GitHub Actions».
+on:
+  push:
+    branches: [main]
+    paths: [web/**, src/lector/**, src/ocr/lineas.rs, pruebas/lector/**, .github/workflows/web.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: npm ci --ignore-scripts
+      - run: npm run preparar
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+      - id: pages
+        uses: actions/deploy-pages@v5

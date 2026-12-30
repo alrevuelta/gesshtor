@@ -1,0 +1,6 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+# El azar solo lo usa el lector de PDF para cifrar, que aquí no se hace: sin él (si se pidiera, daría error).
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="unsupported"']
