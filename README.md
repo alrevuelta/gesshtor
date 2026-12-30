@@ -3,7 +3,7 @@
 `gesshtor` es una herramienta para el terminal que permite a autónomos y/o asalariados llevar la contabilidad de su actividad, con las siguientes *features*:
 * Acceder a toda la información de Hacienda y Seguridad Social en un único *dashboard*.
 * Llevar la contabilidad de nóminas del año en curso y pasados para anticiparse a la retención en la renta.
-* Emitir facturas y contabilizar gastos para autónomos, calcular IVA, ver cuotas. Ver `PANEL_CLASIFICAR=api` y `ANTHROPIC_API_KEY` para clasificar automáticamewnte facturas, gastos y nóminas.
+* Emitir facturas y contabilizar gastos para autónomos, calcular IVA, ver cuotas. Arrastra una factura o un tique (PDF o foto) al terminal y la app lo lee, en tu ordenador, sin mandarlo a nadie, y lo apunta: como gasto o, si la factura la emitiste tú, como ingreso.
 # uso
 
 ```sh
@@ -17,7 +17,7 @@ Run:
 
 # con quién habla
 
-Solo con Hacienda (`agenciatributaria.gob.es`) y la Seguridad Social (`seg-social.es`) y, solo si activas la opción con Claude para procesar facturas/nóminas/gastos. Sin esta segunda opción, nada sale de tu ordenador.
+Solo con Hacienda (`agenciatributaria.gob.es`) y la Seguridad Social (`seg-social.es`). La primera vez que se abre baja de Hugging Face (`huggingface.co`) el modelo que lee los recibos (397 MB), sin mandar nada tuyo. Los recibos se leen en tu ordenador: nada sale de él.
 
 # disclaimer
 

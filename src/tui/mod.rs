@@ -303,7 +303,7 @@ pub struct App {
     fallos: Option<fallos::Fallos>,
     lectura: Option<Receiver<Mensaje>>,
     red: Option<Receiver<MensajeRed>>,
-    /// Los documentos arrastrados al terminal, que clasifica Claude (si se ha encendido).
+    /// Los recibos arrastrados al terminal, que lee el modelo en el propio ordenador.
     documentos: documentos::Documentos,
     /// La ventana para elegir gestor (con `G`).
     elegir_gestor: Option<gestor::Elegir>,
@@ -424,6 +424,12 @@ impl App {
     }
 
     /// Lee en otro hilo los PDF de Hacienda que no estén ya en la caché; la app sigue respondiendo mientras.
+    /// Pone en marcha el lector de recibos: baja el modelo, la primera vez, mientras usas la app (abajo se ve cuánto
+    /// lleva), para que esté cuando arrastres algo.
+    pub fn preparar_lector(&mut self) {
+        self.documentos.preparar();
+    }
+
     pub fn leer_en_segundo_plano(&mut self) {
         self.ctx.sin_leer = self.ctx.generacion == 0;
         let (tx, rx) = mpsc::channel();
@@ -652,7 +658,7 @@ impl App {
     fn espera(&self) -> u64 {
         if self.animando() {
             40
-        } else if self.ctx.leyendo.is_some() || self.ctx.sincronizando.is_some() || self.documentos.ocupado() {
+        } else if self.ctx.leyendo.is_some() || self.ctx.sincronizando.is_some() || self.documentos.ocupado() || self.documentos.bajando().is_some() {
             100
         } else {
             500
@@ -1151,7 +1157,7 @@ impl App {
             ("o".into(), "abrir el PDF (el de lo que ves, o elegir uno del año)".into()),
             ("/".into(), "buscar".into()),
             ("S".into(), "traer lo último de Hacienda y la Seguridad Social".into()),
-            ("arrastrar".into(), "un PDF o una foto: Claude dice si es nómina, gasto o ingreso".into()),
+            ("arrastrar".into(), "un recibo o una factura (PDF o foto): la app lo lee, sin mandarlo a nadie".into()),
             ("  Espacio · o".into(), "saltar en el juego · abrir el original al revisarlos".into()),
             (gestor::TECLA.to_string(), "cambiar de gestor (el de debajo del menú, con su mesa)".into()),
             ("!".into(), "lo que no se ha podido leer o traer: verlo entero y copiarlo".into()),
@@ -1516,7 +1522,7 @@ mod tests {
         assert!(filas[12].starts_with("  Mari Carmen"), "{p}");
         let fin = 12 + gestor::ALTO_BLOQUE as usize - 1;
         assert!(fin + 2 <= h as usize - 4, "con una sección más también cabría, con una fila de aire encima de la barra de abajo");
-        for (k, t) in [(27, "⇣ arrastra aquí"), (28, "facturas, gastos y"), (29, "nóminas (PDF, foto)")] {
+        for (k, t) in [(27, "⇣ arrastra aquí"), (28, "recibos y facturas"), (29, "(PDF o foto)")] {
             assert!(carril(k).contains(t), "fila {k}: {p}");
         }
         assert!(carril(fin).trim().is_empty(), "las patas, solas: {p}");

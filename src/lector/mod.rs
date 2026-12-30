@@ -1,16 +1,16 @@
 //! Sacar los datos de un recibo (tipo, número, fecha, proveedor, NIF, IVA, total…) en el propio equipo, sin internet:
-//! su texto (`ocr::texto`) pasa por el modelo ajustado (un GGUF: Qwen3-0.6B o LFM2-350M) y lo que contesta, por el
+//! su texto (`ocr::texto`) pasa por el modelo ajustado (un GGUF: Qwen3-0.6B) y lo que contesta, por el
 //! esquema v2 y el filtro que manda a revisión lo dudoso (`esquema`).
 //!
 //! - Motor: llama.cpp (crate `llama-cpp-2`), compilado dentro del ejecutable. En el Mac usa la GPU (Metal); en Linux y
 //!   Windows, la CPU.
 //! - El modelo no va dentro (son cientos de MB): se baja la primera vez (`descarga`) o se dice dónde está.
 //! - Todo como en el entrenamiento y en la prueba de Rust del paquete del modelo: la misma instrucción, el texto hasta
-//!   6.000 caracteres, sin BOS y la palabra más probable cada vez (sin azar) hasta `<|im_end|>`, 400 como mucho.
+//!   6.000 caracteres, sin BOS y la palabra más probable cada vez (sin azar) hasta `<|im_end|>`, 512 como mucho.
 
-// Copiado tal cual de la prueba de Rust del paquete del modelo (comprobado igual que Python en 45.208 respuestas): sin
+// Copiado tal cual de la prueba de Rust del paquete del modelo (comprobado igual que Python en 49.776 respuestas): sin
 // tocarlo, para poder compararlo con el original.
-#[allow(clippy::unnecessary_map_or, clippy::collapsible_if, clippy::get_first, clippy::redundant_guards)]
+#[allow(clippy::unnecessary_map_or, clippy::collapsible_if, clippy::get_first, clippy::redundant_guards, clippy::regex_creation_in_loops)]
 mod esquema;
 pub mod descarga;
 
@@ -28,10 +28,11 @@ use std::sync::OnceLock;
 const INSTRUCCION: &str = "Extrae los datos del gasto en JSON.";
 /// Lo que se le pasa del texto, como mucho (como al entrenar).
 const MAX_CARACTERES: usize = 6000;
-/// Lo que cabe en la memoria del modelo (pregunta y respuesta), en tokens.
+/// Lo que cabe en la memoria del modelo (pregunta y respuesta), en tokens, como poco: si el documento pide más (el
+/// chino gasta más tokens por letra), se agranda.
 const CONTEXTO: u32 = 4096;
 /// Lo más largo que puede contestar, en tokens (las respuestas rondan los 130-220).
-const MAX_RESPUESTA: usize = 400;
+const MAX_RESPUESTA: usize = 512;
 
 /// El modelo, cargado (unos segundos la primera vez): se carga una vez y sirve para todos los recibos.
 pub struct Lector {
@@ -75,19 +76,18 @@ impl Lector {
     /// Lo que contesta el modelo: la palabra más probable cada vez, hasta que termina.
     fn contestar(&self, pregunta: &str) -> Result<String, String> {
         let fallo = |e: &dyn std::fmt::Display| format!("el modelo ha fallado ({e})");
+        let vocab = self.modelo.vocab();
+        let tokens = vocab.tokenize(pregunta.as_bytes(), false, true);
+        // La pregunta va entera de una vez y, con la respuesta, tiene que caber (si no, llama.cpp podría abortar). No
+        // crece sin fin: el texto va cortado a `MAX_CARACTERES`.
+        let contexto = CONTEXTO.max((tokens.len() + MAX_RESPUESTA) as u32);
         let params = LlamaContextParams::default()
-            .with_n_ctx(NonZeroU32::new(CONTEXTO))
-            .with_n_batch(CONTEXTO)
+            .with_n_ctx(NonZeroU32::new(contexto))
+            .with_n_batch(contexto)
             .with_n_threads(hilos())
             .with_n_threads_batch(hilos());
         let mut ctx = self.modelo.new_context(backend()?, params).map_err(|e| fallo(&e))?;
-        let vocab = self.modelo.vocab();
-        let tokens = vocab.tokenize(pregunta.as_bytes(), false, true);
-        // La pregunta va entera de una vez: con la respuesta, tiene que caber (si no, llama.cpp podría abortar).
-        if tokens.len() + MAX_RESPUESTA > CONTEXTO as usize {
-            return Err(format!("el texto es demasiado largo para el modelo ({} tokens)", tokens.len()));
-        }
-        let mut lote = LlamaBatch::new(CONTEXTO as usize, 1);
+        let mut lote = LlamaBatch::new(contexto as usize, 1);
         let ultimo = tokens.len() as i32 - 1;
         for (i, t) in (0_i32..).zip(&tokens) {
             lote.add(*t, i, &[0], i == ultimo).map_err(|e| fallo(&e))?;
@@ -141,8 +141,8 @@ mod tests {
     }
 
     /// Con el modelo de verdad (no está en el repositorio): `GESSHTOR_MODELO=ruta.gguf cargo test -- --ignored lector`.
-    /// Lee la factura de prueba (dos tipos de IVA). Un texto enorme sin sentido no rompe el programa: da un error si no
-    /// cabe (con Qwen, que cuenta cada cifra como un token) o va a revisión (con LFM2, en el que sí cabe).
+    /// Lee la factura de prueba (dos tipos de IVA). Un texto enorme sin sentido (cada cifra es un token) no rompe el
+    /// programa ni se da por bueno; y lo que no es una factura ni un tique, lo dice.
     #[test]
     #[ignore]
     fn lee_una_factura() {
@@ -154,9 +154,8 @@ mod tests {
         assert_eq!(r["campos"]["iva"][1]["cuota"], 9.58, "{r}");
         assert_eq!(r["campos"]["total"], 79.84, "{r}");
         assert_eq!(r["aceptado"], true, "{r}");
-        match lector.datos(&"1234567890".repeat(600)) {
-            Err(e) => assert!(e.contains("demasiado largo"), "{e}"),
-            Ok(r) => assert_eq!(r["aceptado"], false, "{r}"),
-        }
+        assert_eq!(lector.datos(&"1234567890".repeat(600)).unwrap()["aceptado"], false);
+        let r = lector.datos("Lista de la compra\n2 kg de tomates\n1 barra de pan\nLlamar a Marta a las 18:30").unwrap();
+        assert_eq!(r["motivo"], "no_es_factura", "{r}");
     }
 }

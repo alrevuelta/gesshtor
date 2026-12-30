@@ -1,79 +1,23 @@
-//! Arrastrar documentos al terminal y que Claude Haiku diga qué son —una nómina, un gasto o un ingreso— y saque sus
-//! datos, para apuntarlos donde van: Empleo › Nóminas, Autónomo › Gastos o Autónomo › Facturas. Es opcional y
-//! viene apagado: si tienes Claude Code, la app pregunta al abrirse (una vez) si quieres usarlo (`elegir_claude`); y
-//! se enciende o se apaga siempre con la variable `PANEL_CLASIFICAR` (ver `Modo`). Apagado, la app no habla con
-//! nadie más que Hacienda y la Seguridad Social; encendido, cada documento que arrastras va a Anthropic (por el
-//! comando `claude` o por su API) con un prompt fijo, sin más datos tuyos.
+//! Arrastrar recibos al terminal y que la app los lea sola, sin mandarlos a nadie: su texto (`ocr`) pasa por el
+//! modelo que se ha bajado (`lector`, una vez, al abrir la app) y lo que saca se comprueba y se apunta donde va
+//! (`entendido`): un gasto en Autónomo › Gastos o, si la factura la emitiste tú (al traerlas de otro programa), en
+//! Autónomo › Facturas. Es para recibos y facturas: las nóminas no se leen aquí.
 //!
-//! - `mod.rs`: si está encendido, las rutas que pega el terminal al soltar ficheros, qué ficheros valen, su huella
-//!   (para no meter dos veces el mismo) y su copia en `documentos/`; y `clasificar`, que lo junta todo.
-//! - `haiku.rs`: las dos formas de preguntar a Claude Haiku y los prompts, uno pequeño para cada cosa.
-//! - `entendido.rs`: lo que contesta, comprobado (no es de fiar), y su paso a nómina, gasto o factura con las reglas
-//!   del IVA y del IRPF.
+//! - `mod.rs`: las rutas que pega el terminal al soltar ficheros, qué ficheros valen, su huella (para no meter dos
+//!   veces el mismo) y su copia en `documentos/`; `entender`, que lo junta todo, y el hilo que lee (`lector_en_marcha`).
+//! - `entendido.rs`: lo que saca el modelo, comprobado (no es de fiar), y su paso a gasto o factura con las reglas del
+//!   IVA y del IRPF.
 mod entendido;
-mod haiku;
 
-pub use entendido::{categoria, guardar, repetido, Apunte, Entendido};
+pub use entendido::{categoria, de_recibo, guardar, repetido, Apunte, Entendido};
 
 use crate::dominio::{almacen, fmt, Datos};
+use crate::lector::{descarga, Lector};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-
-/// La variable que lo enciende: `claude` o `api`.
-pub const VARIABLE: &str = "PANEL_CLASIFICAR";
-
-/// Cómo se enciende, para decírselo a quien arrastra algo con esto apagado.
-pub const COMO_ENCENDER: &str = "Para que Claude clasifique lo que arrastras, instala Claude Code (la app te preguntará al abrirse si quieres usarlo) o abre la app con PANEL_CLASIFICAR=api y tu clave en ANTHROPIC_API_KEY.";
-
-/// Lo que se le dice a quien dijo que no al abrir la app y arrastra algo.
-pub const DIJISTE_QUE_NO: &str = "Al abrir la app dijiste que no a Claude: lo que arrastras no se manda a nadie. Para usarlo, ábrela con PANEL_CLASIFICAR=claude, o borra «claude» de gesshtor.json (en tu carpeta de datos) y te lo volverá a preguntar.";
-
-/// Lo elegido al abrir la app, si tienes Claude Code: usarlo o no (`elegir_claude`). La variable manda sobre esto.
-static ELEGIDO: OnceLock<bool> = OnceLock::new();
-
-/// Lo que se ha elegido al abrir la app (o lo de la última vez): con Claude Code o sin nadie.
-pub fn elegir_claude(si: bool) {
-    let _ = ELEGIDO.set(si);
-}
-
-/// ¿Está el comando `claude` (Claude Code) en el PATH? (En Windows, `claude.exe`: el de npm, `claude.cmd`, no se
-/// puede lanzar sin más.)
-pub fn claude_instalado() -> bool {
-    let nombre = if cfg!(windows) { "claude.exe" } else { "claude" };
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(nombre).is_file()))
-}
-
-/// Cómo se pregunta a Claude Haiku.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Modo {
-    /// Con el comando `claude` (Claude Code) ya instalado y con sesión: `PANEL_CLASIFICAR=claude`.
-    Claude,
-    /// Con la API de Anthropic y tu clave: `PANEL_CLASIFICAR=api` y `ANTHROPIC_API_KEY`.
-    Api(String),
-}
-
-/// El modo elegido con las variables de entorno o, sin ellas, al abrir la app; si no hay ninguno, cómo encenderlo.
-pub fn modo() -> Result<Modo, String> {
-    modo_de(std::env::var(VARIABLE).ok().as_deref(), std::env::var("ANTHROPIC_API_KEY").ok().as_deref(), ELEGIDO.get().copied())
-}
-
-fn modo_de(variable: Option<&str>, clave: Option<&str>, elegido: Option<bool>) -> Result<Modo, String> {
-    match variable.unwrap_or_default().trim().to_lowercase().as_str() {
-        "" => match elegido {
-            Some(true) => Ok(Modo::Claude),
-            Some(false) => Err(DIJISTE_QUE_NO.into()),
-            None => Err(COMO_ENCENDER.into()),
-        },
-        "claude" => Ok(Modo::Claude),
-        "api" => match clave.map(str::trim).filter(|c| !c.is_empty()) {
-            Some(c) => Ok(Modo::Api(c.to_string())),
-            None => Err("Con PANEL_CLASIFICAR=api hace falta tu clave de la API en ANTHROPIC_API_KEY.".into()),
-        },
-        "no" | "0" => Err(COMO_ENCENDER.into()),
-        x => Err(format!("PANEL_CLASIFICAR={x} no vale: usa «claude» o «api».")),
-    }
-}
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 
 /* ================= lo que pega el terminal ================= */
 
@@ -159,9 +103,8 @@ fn ruta_de(t: &str) -> PathBuf {
 
 /* ================= los ficheros ================= */
 
-/// Lo más grande que se manda: la API admite PDF de hasta 32 MB por petición e imágenes de 5 MB.
-const MAX_PDF: usize = 20 * 1024 * 1024;
-const MAX_IMAGEN: usize = 5 * 1024 * 1024;
+/// Lo más grande que se lee (un recibo, en PDF o en foto, ocupa mucho menos; la foto de un móvil, unos MB).
+const MAX: usize = 20 * 1024 * 1024;
 
 /// Un documento arrastrado, leído: su nombre, su tipo, su contenido y su huella.
 #[derive(Debug, Clone)]
@@ -194,9 +137,8 @@ pub fn leer(ruta: &Path) -> Result<Fichero, String> {
         return Err(format!("{nombre}: solo se pueden leer PDF y fotos (JPG, PNG, GIF o WebP)."));
     };
     let bytes = std::fs::read(ruta).map_err(|e| format!("{nombre}: no se puede leer ({e})."))?;
-    let max = if tipo == "application/pdf" { MAX_PDF } else { MAX_IMAGEN };
-    if bytes.len() > max {
-        return Err(format!("{nombre}: es demasiado grande (más de {} MB).", max / 1024 / 1024));
+    if bytes.len() > MAX {
+        return Err(format!("{nombre}: es demasiado grande (más de {} MB).", MAX / 1024 / 1024));
     }
     if bytes.is_empty() {
         return Err(format!("{nombre}: está vacío."));
@@ -255,36 +197,84 @@ pub fn ya_metido(d: &Datos, huella: &str) -> Option<String> {
     None
 }
 
-/* ================= clasificar ================= */
+/* ================= leer ================= */
 
-/// Lo que ha salido de un documento: lo entendido (o por qué no) y lo que ha costado preguntar (en dólares).
+/// Lo que ha salido de un documento: lo entendido, o por qué no.
 #[derive(Debug)]
 pub struct Leido {
     pub fichero: Fichero,
     pub resultado: Result<Entendido, String>,
-    pub coste: f64,
 }
 
-/// Pregunta a Claude Haiku qué es el documento y, si es una nómina, un gasto o un ingreso, sus datos (dos preguntas
-/// pequeñas); y lo comprueba. `nif` es el tuyo (para saber si la factura va a tu nombre) y `hoy`, la fecha de hoy.
-/// Tarda unos segundos: va en segundo plano.
-pub fn clasificar(modo: &Modo, f: Fichero, nif: &str, hoy: &str) -> Leido {
-    let mut coste = 0.0;
-    let resultado = (|| {
-        let (v, c) = haiku::preguntar(modo, &f, &haiku::clase())?;
-        coste += c;
-        let (tipo, que) = entendido::clase(&v)?;
-        let pregunta = match tipo {
-            entendido::Tipo::Nomina => haiku::nomina(),
-            entendido::Tipo::Gasto => haiku::gasto(),
-            entendido::Tipo::Ingreso => haiku::ingreso(),
-            entendido::Tipo::Otro => return Err(format!("No parece una nómina, un gasto ni un ingreso ({que}).")),
-        };
-        let (v, c) = haiku::preguntar(modo, &f, &pregunta)?;
-        coste += c;
-        entendido::entender(tipo, &v, que, nif, hoy)
-    })();
-    Leido { fichero: f, resultado, coste }
+/// Lee un documento con el modelo y lo comprueba (ver `entender`).
+pub fn clasificar(lector: &Lector, f: Fichero, nif: &str, hoy: &str) -> Leido {
+    let resultado = entender(lector, &f.bytes, nif, hoy);
+    Leido { fichero: f, resultado }
+}
+
+/// Un recibo (un PDF o una foto): su texto, lo que saca de él el modelo y eso, comprobado y pasado a un gasto o a una
+/// factura tuya. `nif` es el tuyo (para saber si la factura va a tu nombre o si la emitiste tú) y `hoy`, la fecha de
+/// hoy. Tarda un segundo en un Mac y algunos más en un ordenador lento: va en segundo plano.
+pub fn entender(lector: &Lector, bytes: &[u8], nif: &str, hoy: &str) -> Result<Entendido, String> {
+    let texto = crate::ocr::texto(bytes).map_err(|e| format!("No se ha podido leer: {e}."))?;
+    if texto.trim().is_empty() {
+        return Err("No se ve ningún texto: no parece un recibo.".into());
+    }
+    if es_nomina(&texto) {
+        return Err("Es una nómina: aquí solo se leen recibos y facturas (las nóminas van en Empleo › Nóminas).".into());
+    }
+    let v = lector.datos(&texto).map_err(|e| format!("No se ha podido leer: {e}."))?;
+    entendido::de_recibo(&v, nif, hoy)
+}
+
+/// ¿Es una nómina? El modelo no las conoce y las leería como un recibo. Se reconoce por cómo está hecha (dos o más de
+/// sus apartados: devengos, líquido a percibir, base de cotización…), no por la palabra «nómina»: la factura de una
+/// gestoría puede decir «confección de nóminas».
+fn es_nomina(texto: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    const SUYOS: [&str; 8] = ["devengos", "liquido a percibir", "total devengado", "total a deducir", "base de cotizacion", "contingencias comunes", "salario base", "periodo de liquidacion"];
+    let t: String = texto.nfd().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).collect::<String>().to_lowercase();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    SUYOS.iter().filter(|s| t.contains(*s)).count() >= 2
+}
+
+/* ================= el hilo que lee ================= */
+
+/// Un documento que leer, con tu NIF y la fecha de hoy.
+pub type Trabajo = (Fichero, String, String);
+
+/// Lo que guarda `bajado` cuando no se está bajando el modelo (si se está bajando, lleva el %).
+pub const SIN_BAJAR: u8 = u8::MAX;
+
+/// El hilo que lee los recibos, de uno en uno. Primero baja el modelo, si no está (al abrir la app: así ya está
+/// cuando arrastras algo), apuntando el % en `bajado`; luego lee lo que le llega y lo devuelve por `salida`. El modelo
+/// se carga con el primero y se queda cargado: un solo modelo, por muchos que arrastres. Si no se ha podido bajar
+/// (sin internet), lo intenta otra vez con cada documento. No escribe nada en pantalla (la app está abierta).
+pub fn lector_en_marcha(trabajos: Receiver<Trabajo>, salida: Sender<Leido>, bajado: Arc<AtomicU8>) {
+    let bajar = || {
+        let r = descarga::asegurar(&descarga::MODELO, |n, total| bajado.store((n * 100 / total.max(1)).min(100) as u8, Ordering::Relaxed));
+        bajado.store(SIN_BAJAR, Ordering::Relaxed);
+        r
+    };
+    let _ = bajar();
+    let mut lector: Option<Lector> = None;
+    for (f, nif, hoy) in trabajos {
+        if lector.is_none() {
+            match bajar().and_then(|ruta| Lector::cargar(&ruta)) {
+                Ok(l) => lector = Some(l),
+                Err(e) => {
+                    if salida.send(Leido { fichero: f, resultado: Err(format!("No se puede leer sin el modelo: {e}.")) }).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
+        let Some(l) = lector.as_ref() else { continue };
+        if salida.send(clasificar(l, f, &nif, &hoy)).is_err() {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -336,19 +326,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// La variable manda; sin ella, lo elegido al abrir la app; y sin nada, cómo encenderlo.
-    #[test]
-    fn modo_y_como_encenderlo() {
-        assert_eq!(modo_de(Some("claude"), None, None), Ok(Modo::Claude));
-        assert_eq!(modo_de(Some(" API "), Some("sk-x"), None), Ok(Modo::Api("sk-x".into())));
-        assert!(modo_de(Some("api"), Some(" "), None).unwrap_err().contains("ANTHROPIC_API_KEY"));
-        assert_eq!(modo_de(None, Some("sk-x"), None).unwrap_err(), COMO_ENCENDER);
-        assert!(modo_de(Some("sí"), None, None).unwrap_err().contains("no vale"));
-        assert_eq!(modo_de(None, None, Some(true)), Ok(Modo::Claude));
-        assert_eq!(modo_de(None, None, Some(false)).unwrap_err(), DIJISTE_QUE_NO);
-        assert_eq!(modo_de(Some("no"), None, Some(true)).unwrap_err(), COMO_ENCENDER, "la variable manda");
-    }
-
     #[test]
     fn ficheros_huella_y_copia() {
         let dir = carpeta(&["Mi tique (1).PDF", "nota.txt", "foto.heic"]);
@@ -373,119 +350,108 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Con documentos de verdad y Claude de verdad (tarda y cuesta unos céntimos):
+    /// Una nómina se reconoce por sus apartados; la factura de una gestoría que dice «nóminas», no.
+    #[test]
+    fn las_nominas_no_se_leen_aqui() {
+        assert!(es_nomina("EMPRESA INVENTADA SL\nPeriodo de liquidación: marzo 2026\nDEVENGOS\nSalario base 1.800,00\nLíquido a percibir 1.500,00"));
+        assert!(es_nomina("TOTAL DEVENGADO 2.000,00   TOTAL A   DEDUCIR 300,00"));
+        assert!(!es_nomina("GESTORÍA INVENTADA SL\nConfección de nóminas y seguros sociales, marzo\nBase imponible 100,00\nIVA 21 % 21,00\nTotal 121,00"));
+        assert!(!es_nomina("Nómina de marzo\nTotal 121,00"));
+    }
+
+    /// El hilo que lee, de verdad (con el modelo de la caché; si no está, lo baja: unos 400 MB):
     ///
-    ///     CLASIFICAR=carpeta [PANEL_CLASIFICAR=api] [SOLO=gasto0] cargo test clasificar_de_verdad -- --ignored --nocapture
+    ///     cargo test el_hilo_que_lee -- --ignored --nocapture
     ///
-    /// La carpeta tiene `nominas/`, `gastos/` e `ingresos/` (lo que debería salir) y, si quieres, `esperado.json`
-    /// con los campos clave de cada fichero («gastos/x.pdf»: {"fecha": …, "total": …}). Saca una tabla sin datos de
-    /// nadie: cada fichero por su número, qué debería ser, qué ha salido, los campos clave bien o mal y el coste. Lo
-    /// que ha leído, con los importes, va aparte (a stderr), para revisarlo.
+    /// Le llegan un tique en foto, el mismo escaneado en PDF, una factura en PDF y un PDF escaneado sin texto que se
+    /// vea; los devuelve por orden, y lo bajado vuelve a «sin bajar».
     #[test]
     #[ignore]
-    fn clasificar_de_verdad() {
-        let Ok(dir) = std::env::var("CLASIFICAR") else { return };
-        let dir = PathBuf::from(dir);
-        let modo = modo().unwrap_or(Modo::Claude);
-        let solo = std::env::var("SOLO").unwrap_or_default();
+    fn el_hilo_que_lee() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        let (tx, rx) = channel();
+        let (salida, llegan) = channel();
+        let bajado = Arc::new(AtomicU8::new(SIN_BAJAR));
+        let b = bajado.clone();
+        let hilo = std::thread::spawn(move || lector_en_marcha(rx, salida, b));
+        let escaneado = crate::ocr::tique_escaneado();
+        let docs: [(&str, &[u8]); 4] = [
+            ("tique.jpg", include_bytes!("../../pruebas/ocr/tique.jpg")),
+            ("tique_escaneado.pdf", &escaneado),
+            ("factura.pdf", include_bytes!("../../pruebas/ocr/factura.pdf")),
+            ("escaneado.pdf", include_bytes!("../../pruebas/ocr/escaneado.pdf")),
+        ];
+        for (nombre, bytes) in docs {
+            tx.send((Fichero { nombre: nombre.into(), tipo: "application/pdf", bytes: bytes.to_vec(), huella: huella(bytes) }, String::new(), fmt::hoy())).unwrap();
+        }
+        drop(tx);
+        let (mut leidos, mut visto) = (Vec::new(), Vec::new());
+        while leidos.len() < docs.len() {
+            match llegan.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(l) => leidos.push(l),
+                Err(RecvTimeoutError::Timeout) => visto.push(bajado.load(Ordering::Relaxed)),
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        hilo.join().unwrap();
+        assert_eq!(bajado.load(Ordering::Relaxed), SIN_BAJAR);
+        let bajando: Vec<u8> = visto.into_iter().filter(|p| *p != SIN_BAJAR).collect();
+        println!("bajado (en %), visto mientras tanto: {:?}…{:?} ({} veces)", bajando.first(), bajando.last(), bajando.len());
+        let nombres: Vec<&str> = leidos.iter().map(|l| l.fichero.nombre.as_str()).collect();
+        assert_eq!(nombres, docs.map(|d| d.0));
+        for l in &leidos {
+            println!("{}: {:?}", l.fichero.nombre, l.resultado.as_ref().map(|e| (&e.que, e.avisos.len())));
+        }
+        let pagado = |l: &Leido| match &l.resultado {
+            Ok(Entendido { apunte: Apunte::Gasto(g), .. }) => g.iter().map(|g| g.base.v() + g.cuota.0.unwrap_or(fmt::r2(g.base.v() * g.iva_tipo.v() / 100.0))).sum::<f64>(),
+            x => panic!("{x:?}"),
+        };
+        assert!((pagado(&leidos[0]) - 35.0).abs() < 0.01 && (pagado(&leidos[1]) - 35.0).abs() < 0.01);
+        assert!((pagado(&leidos[2]) - 79.84).abs() < 0.01);
+        assert!(leidos[3].resultado.as_ref().unwrap_err().contains("no se ve texto"));
+    }
+
+    /// Con recibos de verdad (sin red, con el modelo; tarda un segundo cada uno):
+    ///
+    ///     RECIBOS=carpeta GESSHTOR_MODELO=modelo.gguf [NIF=…] cargo test recibos_de_verdad -- --ignored --nocapture
+    ///
+    /// Lee los PDF y las fotos de la carpeta y saca una tabla: cada uno, qué ha salido (un gasto, cuántos, una factura
+    /// o por qué no) y los avisos; y al final, cuántos de cada. Lo leído, con los importes, va aparte (a stderr: el
+    /// nombre, los apuntes en JSON y la moneda, separados por tabuladores).
+    #[test]
+    #[ignore]
+    fn recibos_de_verdad() {
+        let (Ok(dir), Ok(modelo)) = (std::env::var("RECIBOS"), std::env::var("GESSHTOR_MODELO")) else { return };
         let nif = std::env::var("NIF").unwrap_or_default();
-        let esperado: serde_json::Value = std::fs::read_to_string(dir.join("esperado.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let mut trabajos = Vec::new();
-        for (carpeta, tipo) in [("nominas", "nómina"), ("gastos", "gasto"), ("ingresos", "ingreso")] {
-            let mut v: Vec<PathBuf> = std::fs::read_dir(dir.join(carpeta)).map(|it| it.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
-            v.sort();
-            for (k, p) in v.into_iter().enumerate() {
-                let clave = format!("{carpeta}/{}", p.file_name().unwrap().to_string_lossy());
-                if clave.contains(&solo) {
-                    trabajos.push((format!("{tipo} {:02}", k + 1), tipo, clave, p));
+        let lector = Lector::cargar(Path::new(&modelo)).unwrap();
+        let mut v: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| tipo_de(p).is_some()).collect();
+        v.sort();
+        let (hoy, mut cuenta) = (fmt::hoy(), std::collections::BTreeMap::<String, usize>::new());
+        println!("| Fichero | Sale | Avisos |\n|---|---|---|");
+        for p in v {
+            let nombre = p.file_name().unwrap().to_string_lossy().to_string();
+            let (sale, avisos) = match leer(&p).map(|f| clasificar(&lector, f, &nif, &hoy).resultado) {
+                Ok(Ok(e)) => {
+                    let json = match &e.apunte {
+                        Apunte::Gasto(g) => serde_json::to_string(g),
+                        Apunte::Ingreso(f) => serde_json::to_string(f),
+                    };
+                    eprintln!("{nombre}\t{}\t{}", json.unwrap_or_default(), e.moneda.as_ref().map_or("EUR", |m| m.0.as_str()));
+                    let sale = match &e.apunte {
+                        Apunte::Gasto(g) if g.len() == 1 => "gasto".to_string(),
+                        Apunte::Gasto(g) => format!("{} gastos", g.len()),
+                        Apunte::Ingreso(_) => "factura emitida".to_string(),
+                    };
+                    (sale, e.avisos.iter().map(|a| a.split(':').next().unwrap_or(a).to_string()).collect::<Vec<_>>().join("; "))
                 }
-            }
-        }
-        let hoy = fmt::hoy();
-        let mut filas = Vec::new();
-        for tanda in trabajos.chunks(4) {
-            let hilos: Vec<_> = tanda
-                .iter()
-                .cloned()
-                .map(|(alias, tipo, clave, p)| {
-                    let (modo, nif, hoy) = (modo.clone(), nif.clone(), hoy.clone());
-                    std::thread::spawn(move || {
-                        let l = leer(&p).map(|f| clasificar(&modo, f, &nif, &hoy));
-                        (alias, tipo, clave, l)
-                    })
-                })
-                .collect();
-            filas.extend(hilos.into_iter().map(|h| h.join().unwrap()));
-        }
-        let mut total = 0.0;
-        println!("| Fichero | Esperado | Obtenido | Campos clave | Coste |\n|---|---|---|---|---|");
-        for (alias, tipo, clave, l) in filas {
-            let (obtenido, campos, coste) = match l {
-                Err(e) => ("error".to_string(), e, 0.0),
-                Ok(l) => {
-                    total += l.coste;
-                    match &l.resultado {
-                        Err(e) => {
-                            eprintln!("{alias}: {e}");
-                            ("sin clasificar".to_string(), corto_error(e), l.coste)
-                        }
-                        Ok(e) => {
-                            eprintln!("{alias}: {:?} avisos={:?} moneda={:?}", e.apunte, e.avisos, e.moneda);
-                            let (t, c) = comparar(e, &esperado[&clave]);
-                            (t.to_string(), c, l.coste)
-                        }
-                    }
-                }
+                Ok(Err(e)) | Err(e) => (format!("no: {}", e.split([':', '(']).next().unwrap_or(&e).trim()), String::new()),
             };
-            println!("| {alias} | {tipo} | {obtenido} | {campos} | {coste:.4} $ |");
+            *cuenta.entry(sale.clone()).or_default() += 1;
+            println!("| {nombre} | {sale} | {avisos} |");
         }
-        println!("\nTotal: {total:.4} $");
-    }
-
-    /// El motivo de un error, sin importes ni nombres: hasta los dos puntos o el primer número.
-    fn corto_error(e: &str) -> String {
-        e.split([':', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9']).next().unwrap_or(e).trim().to_string()
-    }
-
-    /// Qué tipo ha salido y, campo a campo, si es lo esperado («fecha bien, total mal…»).
-    fn comparar(e: &Entendido, esp: &serde_json::Value) -> (&'static str, String) {
-        use serde_json::json;
-        let mut v: Vec<String> = Vec::new();
-        let mut mira = |campo: &str, valor: serde_json::Value| {
-            let x = &esp[campo];
-            let bien = match (x, &valor) {
-                (serde_json::Value::Null, _) => return,
-                (serde_json::Value::Array(a), _) => a.contains(&valor),
-                (serde_json::Value::Number(a), serde_json::Value::Number(b)) => (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() < 0.015,
-                (serde_json::Value::Bool(true), serde_json::Value::String(s)) => !s.is_empty(),
-                (a, b) => a == b,
-            };
-            v.push(format!("{campo} {}", if bien { "bien" } else { "MAL" }));
-        };
-        let t = match &e.apunte {
-            Apunte::Nomina(n) => {
-                for (c, x) in [("anio", json!(n.anio)), ("mes", json!(n.mes)), ("dinerario", json!(n.dinerario)), ("especie", json!(n.especie)), ("retenciones", json!(n.retenciones)), ("ss", json!(n.ss))] {
-                    mira(c, x);
-                }
-                "nómina"
-            }
-            Apunte::Gasto(g) => {
-                let total = if g.origen == "es" { g.base.v() + g.cuota.0.unwrap_or(fmt::r2(g.base.v() * g.iva_tipo.v() / 100.0)) } else { g.base.v() };
-                let moneda = e.moneda.as_ref().map_or("EUR".to_string(), |m| m.0.clone());
-                for (c, x) in [("fecha", json!(g.fecha)), ("total", json!(fmt::r2(total))), ("moneda", json!(moneda)), ("origen", json!(g.origen)), ("iva_no_ded", json!(g.iva_no_ded)), ("categoria", json!(g.categoria))] {
-                    mira(c, x);
-                }
-                "gasto"
-            }
-            Apunte::Ingreso(f) => {
-                let base: f64 = f.lineas.iter().map(|l| l.cantidad.v() * l.precio.v()).sum();
-                let moneda = e.moneda.as_ref().map_or("EUR".to_string(), |m| m.0.clone());
-                for (c, x) in [("fecha", json!(f.fecha)), ("base", json!(fmt::r2(base))), ("moneda", json!(moneda)), ("operacion", json!(f.operacion)), ("estado", json!(f.estado)), ("cobrada", json!(f.cobrada.clone().unwrap_or_default()))] {
-                    mira(c, x);
-                }
-                "ingreso"
-            }
-        };
-        (t, v.join(", "))
+        println!();
+        for (k, n) in cuenta {
+            println!("{n:>4}  {k}");
+        }
     }
 }

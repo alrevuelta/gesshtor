@@ -109,9 +109,29 @@ pub fn texto(items: &[Item], col: f64) -> String {
     lineas.join("\n")
 }
 
+/// Las letras que algunos PDF guardan raras, a su forma normal: las chinas «de radical» y las ligaduras (ﬁ); y ° por
+/// º, que el OCR confunde. Como al entrenar.
+pub fn limpia(t: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let mut s = String::with_capacity(t.len());
+    for c in t.chars() {
+        match c {
+            '\u{2e80}'..='\u{2fdf}' | '\u{f900}'..='\u{faff}' | '\u{fb00}'..='\u{fb06}' => s.extend(c.nfkc()),
+            '°' => s.push('º'),
+            _ => s.push(c),
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letras_raras() {
+        assert_eq!(limpia("N° o\u{fb01}cina ⾦額 12,50 €"), "Nº oficina 金額 12,50 €");
+    }
 
     fn caja(x0: f32, y0: f32, x1: f32, y1: f32, t: &str) -> Item {
         Item { q: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], t: t.into() }

@@ -18,12 +18,12 @@ pub struct Modelo {
     pub bytes: u64,
 }
 
-/// El modelo de ahora: Qwen3-0.6B ajustado con recibos, v1, en Q4_K_M.
+/// El modelo de ahora: Qwen3-0.6B ajustado con facturas (emitidas y recibidas) y tiques, en Q4_K_M.
 pub const MODELO: Modelo = Modelo {
-    fichero: "gesshtor-recibos-v1-qwen3-0.6b-Q4_K_M.gguf",
-    url: "https://huggingface.co/alrevuelta/gesshtor-recibos-v1/resolve/c25fb52284983210e804e803527c65d98a49ad8d/qwen3-0.6b-recibos-Q4_K_M.gguf",
-    sha256: "37e327403823555bc4daec5bd9eeeda700db4ca63c25ee483de4104b208118fe",
-    bytes: 396_710_464,
+    fichero: "gesshtor-recibos-v2-qwen3-0.6b-Q4_K_M.gguf",
+    url: "https://huggingface.co/alrevuelta/gesshtor-recibos-v2/resolve/c2d0b5cbfcef902cd88e2d85272c53920a245a4a/qwen3-0.6b-recibos-v2-Q4_K_M.gguf",
+    sha256: "511a7f00beefc37440d304b7c79df86d1f52a67f5fec34c97ceaa07b25e04385",
+    bytes: 396_700_736,
 };
 
 /// La carpeta de la caché de gesshtor en este equipo (sin crearla).
@@ -49,6 +49,7 @@ pub fn asegurar(m: &Modelo, progreso: impl FnMut(u64, u64)) -> Result<PathBuf, S
         return Ok(ruta);
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: no se puede crear ({e})", dir.display()))?;
+    borrar_a_medias(&dir, m);
     let agente: ureq::Agent = ureq::Agent::config_builder()
         .user_agent("gesshtor")
         .timeout_connect(Some(Duration::from_secs(30)))
@@ -59,7 +60,31 @@ pub fn asegurar(m: &Modelo, progreso: impl FnMut(u64, u64)) -> Result<PathBuf, S
     let r = agente.get(m.url).call().map_err(|e| format!("no se puede bajar el modelo de {host} ({e}): ¿hay conexión a internet?"))?;
     let cuerpo = r.into_body().into_with_config().limit(m.bytes + 1).reader();
     guardar(cuerpo, &ruta, m, progreso)?;
+    borrar_anteriores(&dir, m);
     Ok(ruta)
+}
+
+/// Borra los modelos de versiones anteriores de la app (`gesshtor-recibos-….gguf`): ya no se usan y ocupan cientos de
+/// MB. Solo cuando el de ahora ya está en su sitio.
+fn borrar_anteriores(dir: &Path, m: &Modelo) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n != m.fichero && n.starts_with("gesshtor-recibos-") && n.ends_with(".gguf") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Borra lo que quedó a medias de otras veces (si se cerró la app mientras se bajaba): los `….parcial-N` de este
+/// modelo que llevan más de una hora sin tocarse (uno más nuevo puede ser el de otra app que lo está bajando ahora).
+fn borrar_a_medias(dir: &Path, m: &Modelo) {
+    let prefijo = format!("{}.parcial-", Path::new(m.fichero).file_stem().unwrap_or_default().to_string_lossy());
+    let viejo = |e: &std::fs::DirEntry| e.metadata().and_then(|x| x.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d > Duration::from_secs(3600)));
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(&prefijo) && viejo(&e) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Copia lo que llega a un fichero aparte mientras calcula su huella; solo si coincide (y el tamaño), lo pone en su
@@ -126,6 +151,21 @@ mod tests {
         assert!(e.contains("no es el esperado"), "{e}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// Al estrenar un modelo se borra el anterior; el de ahora y lo que no es un modelo de la app, no.
+    #[test]
+    fn borra_los_anteriores() {
+        let dir = std::env::temp_dir().join(format!("gesshtor-anteriores-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in [MODELO.fichero, "gesshtor-recibos-otro.gguf", "mio.gguf", "gesshtor-recibos.txt"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        borrar_anteriores(&dir, &MODELO);
+        let mut quedan: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        quedan.sort();
+        assert_eq!(quedan, [MODELO.fichero, "gesshtor-recibos.txt", "mio.gguf"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

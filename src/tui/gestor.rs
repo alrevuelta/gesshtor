@@ -3,7 +3,7 @@
 //! medios bloques), su mote, su frase, su habilidad, su debilidad y cuatro atributos con su broma.
 //!
 //! La mesa enseña cómo van los documentos que arrastras al terminal (`documentos`): esperando, recién recibidos,
-//! mientras Claude los lee y ya ordenados mientras los revisas. Después vuelve sola a esperar.
+//! mientras se leen y ya ordenados mientras los revisas. Después vuelve sola a esperar.
 //!
 //! Los dibujos salen de los bocetos (`bocetos/gen_int.py --rust`): una letra por píxel y su paleta; «.» es el
 //! fondo.
@@ -176,10 +176,10 @@ pub enum Mesa {
     Reposo,
     /// Recién soltados, un momento: el faldón se enciende con «✓ ¡recibido! N» y caen papeles en el tablero.
     Recibido(usize),
-    /// Claude los está leyendo: «leyendo 2 de 3» y una barra fina.
+    /// Se están leyendo: «leyendo 2 de 3» y una barra fina.
     Leyendo { leidos: usize, total: usize },
     /// Leídos todos, mientras los revisas: «✓ ordenado» y una carpeta por documento entendido, del color de donde va
-    /// (Autónomo o Empleo). `por_revisar`: los que quedan.
+    /// (Autónomo). `por_revisar`: los que quedan.
     Ordenado { carpetas: Vec<Color>, por_revisar: usize },
 }
 
@@ -213,7 +213,7 @@ fn faldon(g: &Gestor, mesa: &Mesa) -> (Color, Vec<Line<'static>>) {
     let suave = Style::new().fg(LETRA_FALDON);
     let dos = |a: Line<'static>, b: Line<'static>| vec![a, b, Line::default()];
     match mesa {
-        Mesa::Reposo => (FALDON, vec![Line::styled("⇣ arrastra aquí", negrita), Line::styled("facturas, gastos y", suave), Line::styled("nóminas (PDF, foto)", suave)]),
+        Mesa::Reposo => (FALDON, vec![Line::styled("⇣ arrastra aquí", negrita), Line::styled("recibos y facturas", suave), Line::styled("(PDF o foto)", suave)]),
         Mesa::Recibido(n) => (tema::mezcla(tema::acento(), tema::FONDO, 0.30), dos(Line::styled(format!("✓ ¡recibido! {n}"), negrita), Line::styled(g.coletilla, tinta))),
         Mesa::Leyendo { leidos, total } => {
             // La barra fina: lo leído, del color de la sección; lo que falta, en MARCO.

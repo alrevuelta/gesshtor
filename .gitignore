@@ -17,3 +17,7 @@ copias/
 documentos/
 # Lo que deja la prueba `captura` si no se le da SALIDA.
 /captura.json
+# Copias de trabajo y ajustes de Claude Code.
+/.claude/
+# Modelos: se bajan de Hugging Face, no van aquí.
+*.gguf

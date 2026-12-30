@@ -9,7 +9,8 @@
 //! - `brokers`: los conectores con brókeres (DEGIRO): cada uno trae lo de tu cuenta, en un formato común.
 //! - `red`: lo que comparten todos: el certificado y la conexión.
 //! - `sincronizar`: traer lo último de las dos con el certificado.
-//! - `clasificar`: si lo enciendes, Claude Haiku dice qué son los documentos que arrastras y saca sus datos.
+//! - `clasificar`: los recibos que arrastras: los lee el modelo (`ocr` y `lector`) y se apuntan como gasto (o como
+//!   factura tuya, si la emitiste tú).
 //! - `ocr`: leer el texto de un recibo (PDF, foto o captura) en el propio equipo, sin internet.
 //! - `lector`: sacar sus datos (número, fecha, NIF, IVA, total…) con el modelo ajustado, también en el propio equipo.
 //! - `informe`: las cifras que enseñan las pantallas.

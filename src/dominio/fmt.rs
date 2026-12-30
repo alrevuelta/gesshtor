@@ -1,5 +1,5 @@
 //! Números, importes y fechas en español (es-ES; fechas ISO «YYYY-MM-DD» en hora local). Y el base64, que usan
-//! el portapapeles, la API de Anthropic y el certificado.
+//! el portapapeles y el certificado.
 use chrono::{Datelike, Duration, Local, NaiveDate};
 
 /// Redondeo comercial a céntimos (mitad hacia arriba, simétrico en negativos).
@@ -210,7 +210,7 @@ pub fn dmy(s: &str) -> String {
     }
 }
 
-/// Base64 estándar, con relleno (lo que piden OSC 52, la API de Anthropic y el PEM).
+/// Base64 estándar, con relleno (lo que piden OSC 52 y el PEM).
 pub fn base64(b: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(b.len().div_ceil(3) * 4);

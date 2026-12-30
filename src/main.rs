@@ -9,7 +9,7 @@
 //! subcarpetas: se abre la del NIF del certificado. `json`, para ver lo que entiende la app.
 use gesshtor::red::certificado::{Certificado, CLAVE_EN_EL_ENTORNO};
 use gesshtor::sincronizar;
-use gesshtor::{clasificar, dominio::almacen, dominio::fmt, dominio::Datos, hacienda::lectura, tui};
+use gesshtor::{dominio::almacen, dominio::fmt, dominio::Datos, hacienda::lectura, tui};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,21 +61,13 @@ autores no responden de ningún daño, sanción, recargo o perjuicio que se deri
 Comprueba siempre los datos oficiales antes de presentar o pagar nada. Lo usas bajo tu
 exclusiva responsabilidad.";
 
-/// Lo que se pregunta si tienes Claude Code (una vez; ver `al_empezar`).
-const PREGUNTA_CLAUDE: &str = "Tienes Claude Code. ¿Quieres usarlo para que la app lea los documentos que arrastres
-(nóminas, facturas, tiques)? Cada uno se manda a Anthropic para entenderlo; si no, no se
-manda nada. (s/N): ";
-
-/// Lo que se recuerda en la carpeta de datos, en `gesshtor.json`: cuándo se aceptó el aviso y si se quiere usar
-/// Claude Code.
+/// Lo que se recuerda en la carpeta de datos, en `gesshtor.json`: cuándo se aceptó el aviso. (Lo que tenga de más,
+/// de otras versiones, se ignora.)
 #[derive(serde::Serialize, serde::Deserialize, Debug, Default, PartialEq)]
 #[serde(default)]
 struct Preferencias {
     /// Cuándo se aceptó el aviso («2026-12-02»); vacío, aún no.
     aviso: String,
-    /// Con Claude Code: si se quiere que lea lo que arrastras (None: aún no se ha preguntado).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    claude: Option<bool>,
 }
 
 const PREFERENCIAS: &str = "gesshtor.json";
@@ -105,10 +97,9 @@ fn preguntar(texto: &str) -> bool {
     std::io::stdin().read_line(&mut l).is_ok() && es_si(&l)
 }
 
-/// Antes de pedir la contraseña: el aviso (la primera vez, para aceptarlo; sin terminal, solo se enseña) y, si
-/// tienes Claude Code y no lo has dicho ya (ni con `PANEL_CLASIFICAR`), si quieres usarlo (`con_ventana`: solo si se
-/// abre la app, que es donde se arrastra). Lo elegido se recuerda en la carpeta de datos.
-fn al_empezar(dir: &Path, con_ventana: bool) {
+/// Antes de pedir la contraseña: el aviso (la primera vez, para aceptarlo; sin terminal, solo se enseña). Lo
+/// aceptado se recuerda en la carpeta de datos.
+fn al_empezar(dir: &Path) {
     let mut p = Preferencias::de(dir);
     let interactivo = std::io::stdin().is_terminal();
     if p.aviso.is_empty() {
@@ -120,14 +111,6 @@ fn al_empezar(dir: &Path, con_ventana: bool) {
             p.aviso = fmt::hoy();
             p.guardar(dir);
         }
-    }
-    if con_ventana && interactivo && p.claude.is_none() && std::env::var_os(clasificar::VARIABLE).is_none() && clasificar::claude_instalado() {
-        eprintln!();
-        p.claude = Some(preguntar(PREGUNTA_CLAUDE));
-        p.guardar(dir);
-    }
-    if let Some(si) = p.claude {
-        clasificar::elegir_claude(si);
     }
 }
 
@@ -306,7 +289,7 @@ fn main() {
         std::process::exit(if bien { 0 } else { 2 });
     }
     let o = opciones().unwrap_or_else(|e| salir_con(&e));
-    al_empezar(&o.dir, !o.sincronizar);
+    al_empezar(&o.dir);
     let ruta = o.certificado.as_ref().expect("comprobado en opciones()");
     let cert = abrir_certificado(ruta).unwrap_or_else(|e| salir_con(&e));
     let dir = sincronizar::carpeta_de(&o.dir, &cert).unwrap_or_else(|e| salir_con(&e));
@@ -323,6 +306,7 @@ fn main() {
     }
     let mut app = tui::App::new(ctx);
     app.leer_en_segundo_plano();
+    app.preparar_lector();
     app.ctx.certificado = Some(Arc::new(cert));
     app.sincronizar(o.todo);
     let terminal = ratatui::init();
@@ -360,14 +344,16 @@ mod tests {
     use super::*;
 
     /// Lo que cuenta como «sí» (y vacío, que no) y lo que se recuerda: se guarda y se vuelve a leer igual; sin el
-    /// fichero, nada aceptado ni elegido.
+    /// fichero, nada aceptado; lo que tenga de más (de otras versiones), se ignora.
     #[test]
     fn preferencias_y_respuestas() {
         assert!(es_si("s\n") && es_si(" Sí ") && es_si("YES") && !es_si("") && !es_si("n") && !es_si("no"));
         let dir = std::env::temp_dir().join(format!("gesshtor-pref-{}", gesshtor::dominio::uid()));
         assert_eq!(Preferencias::de(&dir), Preferencias::default());
-        let p = Preferencias { aviso: "2026-12-02".into(), claude: Some(false) };
+        let p = Preferencias { aviso: "2026-12-02".into() };
         p.guardar(&dir);
+        assert_eq!(Preferencias::de(&dir), p);
+        std::fs::write(dir.join(PREFERENCIAS), r#"{"aviso": "2026-12-02", "de_antes": true}"#).unwrap();
         assert_eq!(Preferencias::de(&dir), p);
         std::fs::remove_dir_all(dir).unwrap();
     }

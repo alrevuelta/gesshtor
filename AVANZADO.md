@@ -19,7 +19,7 @@ en Windows, SmartScreen avisa la primera vez.
 
 `--certificado` acepta el `.p12` / `.pfx` de la FNMT (los modernos con AES y los antiguos). La contraseña se
 pregunta sin que se vea (o se toma de `$PANEL_CLAVE_CERTIFICADO`, que la app quita de su entorno nada más leerla: no la
-hereda ningún programa que lance, como `claude`), solo sirve para abrirlo y no se guarda en ningún sitio; la clave
+hereda ningún programa que lance), solo sirve para abrirlo y no se guarda en ningún sitio; la clave
 privada se queda en memoria mientras la app está abierta.
 
 - Abre la carpeta de la persona del certificado (por su NIF); si es nueva, le crea la suya.
@@ -30,10 +30,10 @@ privada se queda en memoria mientras la app está abierta.
   Seguridad Social (alta, actividad, cuota, recibos, regularizaciones) y las cotizaciones de tus nóminas mes a mes.
   `S` lo vuelve a traer; `--todo` vuelve a consultar todos los años.
 - Solo habla con Hacienda (`agenciatributaria.gob.es`) y la Seguridad Social (`seg-social.es`): las redirecciones
-  a cualquier otro sitio se cortan. Nada sale de tu ordenador hacia ningún otro lado, salvo dos cosas opcionales
-  y apagadas por defecto: si activas la conexión con DEGIRO en Patrimonio, habla con `trader.degiro.nl`; y si
-  enciendes que Claude clasifique los documentos que arrastras (ver abajo: si tienes Claude Code, se pregunta al
-  abrir la app), esos documentos, y solo esos, van a Anthropic.
+  a cualquier otro sitio se cortan. Nada sale de tu ordenador hacia ningún otro lado. Aparte, la primera vez que
+  se abre, baja de Hugging Face (`huggingface.co`) el modelo que lee los recibos (ver «Arrastrar recibos»), sin
+  mandar nada tuyo; y si activas la conexión con DEGIRO en Patrimonio (apagada por defecto), habla con
+  `trader.degiro.nl`.
 - La primera vez que se abre, antes de la contraseña, un aviso que hay que aceptar: proyecto personal, orientativo,
   sin garantía y bajo tu responsabilidad. Se acuerda en `gesshtor.json`, en la carpeta de tus datos.
 - La pantalla **Inicio**, en una columna: arriba, lo que no se ha podido traer y tu certificado si caduca en menos de
@@ -52,40 +52,39 @@ privada se queda en memoria mientras la app está abierta.
   sería). Solo con nómina, lo de «¿Te retienen bien?» (con tus nóminas apuntadas), en la parte del año que ha
   pasado.
 
-## Arrastrar documentos (opcional)
+## Arrastrar recibos
 
-Si sueltas en el terminal PDF o fotos (JPG, PNG, GIF, WebP) —uno o varios a la vez—, Claude Haiku dice si cada uno
-es una **nómina**, un **gasto** o un **ingreso**, saca sus datos y la app te enseña lo que ha entendido: con `Enter`
-va a su sitio (Empleo › Nóminas, Autónomo › Gastos o Autónomo › Facturas) con una copia del documento en
-`documentos/`; con `Esc`, se descarta. Después se cambia en su pestaña como cualquier otro apunte. Lo que no se ha
-podido leer, lo que no cuadra, lo que ya habías metido (el mismo fichero, o uno igual) y un borrador de un año
-cerrado (ahí ya no se emite) se dice y no se guarda. Los gastos y las facturas que ya emitiste de un año cerrado sí
-entran: así, si has perdido tu contabilidad, la rehaces y en Impuestos se compara trimestre a trimestre con lo que
-presentaste.
+Si sueltas en el terminal recibos o facturas en PDF o en foto (JPG, PNG, GIF, WebP) —uno o varios a la vez—, la app
+los lee en tu ordenador, sin mandarlos a nadie: saca su texto (del PDF o, en una foto o un PDF escaneado, con el OCR)
+y el modelo que se bajó al abrirla saca sus datos. Te enseña lo que ha entendido: con `Enter` va a su sitio con una
+copia del documento en `documentos/`; con `Esc`, se descarta. Después se cambia en su pestaña como cualquier otro
+apunte. Lo que no se ha podido leer, lo que no cuadra, lo que ya habías metido (el mismo fichero, o uno igual) y un
+borrador de un año cerrado (ahí ya no se emite) se dice y no se guarda. Los gastos y las facturas que ya emitiste de
+un año cerrado sí entran: así, si has perdido tu contabilidad, la rehaces y en Impuestos se compara trimestre a
+trimestre con lo que presentaste.
 
-Viene **apagado**, porque necesita Claude. Si tienes Claude Code (el comando `claude` en el PATH), al abrir la app
-te pregunta una vez si quieres usarlo, y se acuerda en `gesshtor.json`, en la carpeta de tus datos (para que vuelva
-a preguntar, borra de ahí `"claude"`). La variable manda sobre lo elegido:
-
-```sh
-PANEL_CLASIFICAR=claude gesshtor --certificado …     # con Claude Code (el comando `claude`, con tu sesión)
-PANEL_CLASIFICAR=api ANTHROPIC_API_KEY=sk-ant-… gesshtor --certificado …   # con la API de Anthropic y tu clave
-PANEL_CLASIFICAR=no gesshtor --certificado …         # apagado, aunque dijeras que sí
-```
-
-- Con `claude`, cada documento se copia a una carpeta temporal y `claude -p --model haiku` solo puede leer ese
-  fichero (sin tu configuración, sin MCP, sin guardar la sesión). Con `api`, va en base64 a `api.anthropic.com`,
-  el único dominio nuevo, que solo se usa con esto encendido. En los dos casos el documento sale de tu ordenador
-  hacia Anthropic; tus otros datos, no.
-- Son dos preguntas pequeñas por documento (qué es y sus datos), con la respuesta en JSON: unos 0,2 céntimos de dólar
-  y unos segundos por documento.
-- La respuesta no es de fiar: se comprueba (fechas, que base + IVA dé el total, que lo devengado menos lo deducido dé
-  el líquido, tipos de IVA y de retención que existen) y, si algo falla, no se apunta nada. Lo fiscal lo decide la
-  app (`clasificar/entendido.rs`, con la ley citada): si el IVA de un gasto se deduce (factura a tu nombre con la
-  cuota aparte), si lo autoliquidas tú (empresas de la UE o de fuera sin IVA) o si es IVA de otro país; y si una
-  factura es nacional, a la UE, de fuera o exenta. Las categorías y lo deducible por defecto son las de siempre.
-- Un ingreso que no es una factura tuya con número (el aviso de pago de un cliente) queda en **borrador**: se emite
-  con `E` y toma número de tu serie. En otra moneda, la app pide cuántos euros fueron antes de guardarlo.
+- Es para **tiques y facturas**, las que te hacen y las que haces tú. Un tique o una factura recibida va a Autónomo ›
+  Gastos; con varios tipos de IVA, un gasto por tipo (el 390 los separa), todos del mismo documento. Si la factura la
+  emitiste tú (el NIF de quien la emite es el tuyo: para traer las de otro programa), va a Autónomo › Facturas,
+  emitida con su número. Lo que no es ni una factura ni un tique, se dice y no se apunta. Las **nóminas no** se leen aquí: si sueltas una, se dice.
+- El modelo (397 MB) se baja de Hugging Face la primera vez que abres la app, mientras la usas (abajo se ve cuánto
+  lleva), y se guarda en la caché del equipo (`~/Library/Caches/gesshtor` en el Mac, `~/.cache/gesshtor` en Linux,
+  `%LOCALAPPDATA%\gesshtor` en Windows). Siempre la misma versión, comprobada con su huella. Se carga con el primer
+  documento y lee cada uno en un segundo en un Mac (más en un ordenador lento). Sin internet la primera vez, la app
+  se abre igual y lo vuelve a intentar al soltar un recibo.
+- Lo que saca no es de fiar: se comprueba (fechas, que base + IVA dé el total, tipos de IVA y de retención que
+  existen) y, si algo falla, no se apunta nada. Lo dudoso (un dato que no sale tal cual en el documento, un NIF que
+  no es válido) entra, pero avisando. Lo fiscal lo decide la app (`clasificar/entendido.rs`, con la ley citada): si
+  el IVA de un gasto se deduce (factura a tu nombre con la cuota aparte), si lo autoliquidas tú (empresas de la UE o
+  de fuera sin IVA) o si es IVA de otro país o IGIC; y si una factura tuya es nacional, a la UE, a un cliente de fuera
+  de la UE o exenta. Las categorías y
+  lo deducible por defecto son las de siempre.
+- No se apuntan solos (se dice, para hacerlo a mano): rectificativas; DUA; facturas tuyas con IGIC o IPSI;
+  facturas con recargo de equivalencia o con inversión del sujeto pasivo de una empresa de España; las que llevan
+  algo sin IVA aparte del IVA (como la tasa de Tráfico de una ITV: base + IVA no da el total); y una factura tuya
+  sin IVA si su cliente no se sabe de qué país es (ni por su NIF ni por su dirección).
+- Una factura tuya sin número queda en **borrador**: se emite con `E` y toma número de tu serie. En otra moneda, la
+  app pide cuántos euros fueron antes de guardarlo.
 
 ## Qué enseña
 
@@ -143,7 +142,7 @@ abre el PDF, `S` trae lo último de Hacienda y la Seguridad Social, `!` enseña 
 | `←` `→` | en Facturas y Gastos, el trimestre (1T 2T 3T 4T año; en el detalle de una factura, la de al lado); en Modelos, con un trimestre abierto, el de al lado; en Utilidades, el dato elegido (pagas, año, comunidad…) |
 | `t` | en Declaraciones, todos los años; en Modelos, con un trimestre o el 390 abiertos, todas las casillas |
 | `/` · `o` · `S` · `?` · `q` | buscar · abrir el PDF · traer lo último · ayuda · salir |
-| soltar un fichero | clasificarlo con Claude (si está encendido: ver «Arrastrar documentos») |
+| soltar un fichero | leer el recibo y apuntarlo (ver «Arrastrar recibos») |
 | `!` | lo que no se ha podido leer o traer, entero; `c` lo copia y lo guarda |
 
 ## Cómo está hecho
@@ -168,8 +167,11 @@ src/
 │             formato común de dominio/inversiones.rs; no calculan nada
 ├─ red/       lo que comparten todos: el certificado y la conexión HTTPS (solo con sus dominios, Rust puro)
 ├─ sincronizar.rs  traer lo último de las dos con el certificado: lo presentado, los PDF y la Seguridad Social
-├─ clasificar/  (opcional) lo que arrastras: las rutas pegadas, preguntar a Claude Haiku (haiku.rs) y comprobar
-│             lo que contesta y pasarlo a nómina, gasto o factura (entendido.rs)
+├─ ocr/       el texto de un recibo, en el propio equipo: del PDF o, en una foto, con el OCR (lineas.rs, en líneas)
+├─ lector/    sus datos con el modelo ajustado (llama.cpp): el esquema y el filtro (esquema.rs) y la descarga del
+│             modelo (descarga.rs)
+├─ clasificar/  los recibos que arrastras: las rutas pegadas, el hilo que los lee y comprobar lo que saca el modelo
+│             y pasarlo a gasto o factura (entendido.rs)
 ├─ informe/   lo que enseñan las pantallas, como funciones puras: el año, el empleo, el autónomo, el inicio, las
 │             inversiones (inversiones.rs: lo declarado, FIFO, la recompra, la cuota del ahorro, el 720)
 └─ tui/       la app: el menú (menu.rs) y una pantalla por fichero; las que tienen partes, con su nombre
@@ -361,7 +363,7 @@ cargo test
 PANTALLA=Sueldo TECLAS="<down>" W=120 H=36 cargo test ver_pantalla -- --nocapture --ignored   # ver una pantalla
 DATOS=mi/carpeta SALIDA=/tmp/antes.txt cargo test instantaneas -- --ignored                    # todas, a un fichero
 PANTALLA=Facturas SALIDA=/tmp/f.json cargo test captura -- --ignored                             # una, con sus colores (JSON)
-CLASIFICAR=carpeta cargo test clasificar_de_verdad -- --ignored --nocapture                       # documentos de verdad, con Claude
+RECIBOS=carpeta GESSHTOR_MODELO=modelo.gguf cargo test recibos_de_verdad -- --ignored --nocapture   # recibos de verdad, con el modelo
 ```
 
 - Cada prueba está en el fichero de lo que prueba. Ninguna necesita datos de nadie; los datos de prueba están en
@@ -383,10 +385,9 @@ CLASIFICAR=carpeta cargo test clasificar_de_verdad -- --ignored --nocapture     
   cambien los datos, el año o el ancho.
 - `instantaneas` pinta todas las pantallas de una carpeta: sirve para comprobar que un cambio no cambia lo que se
   ve (antes y después, y comparar los dos ficheros).
-- Clasificar documentos se prueba sin red: las rutas pegadas, las respuestas de Claude (buenas, malas y rotas) y su
-  paso a nómina, gasto o factura. `clasificar_de_verdad` manda a Claude (con el comando `claude`, o la API con
-  `PANEL_CLASIFICAR=api`) los documentos de una carpeta con `nominas/`, `gastos/` e `ingresos/`, y saca una tabla de
-  aciertos sin datos de nadie (con un `esperado.json` opcional para comprobar campo a campo).
+- Los recibos se prueban sin el modelo: las rutas pegadas, lo que saca el modelo (bueno, malo y roto) y su paso a
+  gasto o factura (`clasificar/entendido.rs`). `recibos_de_verdad` lee con el modelo los recibos de una carpeta y
+  saca una tabla de lo que sale de cada uno (un gasto, varios, una factura o por qué no) y cuántos de cada.
 
 ## Pendiente
 

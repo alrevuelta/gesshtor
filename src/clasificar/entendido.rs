@@ -1,13 +1,14 @@
-//! Lo que contesta Claude Haiku no es de fiar: se lee con tipos estrictos (sin campos de más ni de menos), se
-//! comprueba (fechas que existen y no son futuras, importes que cuadran, tipos de IVA y de retención que existen) y,
-//! si algo falla, no se apunta nada y se dice por qué. Si está bien, se pasa a lo que ya tiene la app: una `Nomina`,
-//! un `Gasto` (con sus categorías y lo deducible por defecto de `dominio::gasto`) o una `Factura` emitida.
+//! Lo que saca el modelo de un recibo no es de fiar: se comprueba (fechas que existen y no son futuras, importes que
+//! cuadran, tipos de IVA y de retención que existen) y, si algo falla, no se apunta nada y se dice por qué. Si está
+//! bien, se pasa a lo que ya tiene la app: un `Gasto` por cada tipo de IVA (con sus categorías y lo deducible por
+//! defecto de `dominio::gasto`) o, si el recibo lo emitiste tú (el NIF de quien lo emite es el tuyo), una `Factura`
+//! emitida. Lo que la app no sabe apuntar (rectificativas, DUA, recargo de equivalencia…) se dice, para hacerlo a mano.
 //!
 //! Lo fiscal lo decide la app, no el modelo, con lo que se ve en el documento:
 //! - Qué IVA es (art. 90.Uno y 91 de la Ley 37/1992, del IVA, LIVA): el general del 21 %; el 10 % (transporte de
 //!   viajeros, hostelería y restaurantes: art. 91.Uno.2, 1.º y 2.º); el 4 % (libros y periódicos: art. 91.Dos.1.2.º);
 //!   y sin IVA, lo exento (sanidad, enseñanza, seguros, operaciones financieras: art. 20.Uno, 2.º, 3.º, 9.º, 16.º y
-//!   18.º) y lo no sujeto.
+//!   18.º) y lo no sujeto. Con varios tipos, un gasto por tipo: el 390 los separa.
 //! - De dónde viene un gasto (`Gasto::origen`): con IVA español, «es»; sin IVA, de una empresa de otro país de la UE,
 //!   «ue» (adquisición intracomunitaria, art. 13 y 85 LIVA, o servicio con inversión del sujeto pasivo); de fuera de
 //!   la UE, «extra» (servicios de una empresa no establecida: art. 69.Uno.1.º y 84.Uno.2.º a) LIVA). En esos dos, el
@@ -16,33 +17,23 @@
 //!   (art. 6.1 y 7.2 del Reglamento de facturación, RD 1619/2012). Un tique sin tu NIF o con el IVA incluido sin
 //!   desglosar: `iva_no_ded`. Lo demás (restaurantes, art. 96.Uno.6.º LIVA; el 50 % de los vehículos, art.
 //!   95.Tres.2.ª) ya lo hacen las categorías con su % deducible por defecto.
-//! - Una factura emitida: con IVA, «nacional»; sin IVA, a una empresa de la UE, «ue»; de fuera, «extra» (no sujeta
-//!   por el art. 69 LIVA); a alguien de España sin IVA, «exenta». La retención de IRPF, la que diga: el 15 % o el 7 %
-//!   los primeros años (art. 101.5.a) de la Ley 35/2006 y art. 95.1 del RD 439/2007); solo retienen los pagadores de
-//!   España (art. 76.1 del RD 439/2007).
+//! - Una factura emitida: con IVA, «nacional»; sin IVA, a una empresa de la UE, «ue»; a un cliente de fuera, «extra»;
+//!   a alguien de España sin IVA, «exenta». El país del cliente sale de su NIF o, si es de fuera de la UE, de su
+//!   dirección; si no se sabe y no lleva IVA, no se sabe qué operación es y no se apunta. La retención de IRPF, la que diga: el 15 % o el 7 % los primeros años (art. 101.5.a) de la Ley 35/2006 y
+//!   art. 95.1 del RD 439/2007).
 //! - En otra moneda: se pide el importe en euros antes de guardar. Para el IVA cuenta el cambio vendedor del Banco
 //!   de España del día del devengo (art. 79.Once LIVA); lo que cobra el banco se le parece, y se puede afinar después.
 use crate::dominio::fmt::{self, r2};
 use crate::dominio::gasto::{cat_de, CATS};
-use crate::dominio::{uid, Cliente, Datos, Factura, Gasto, Linea, Nomina, Num, PRIMER_ANIO};
+use crate::dominio::{uid, Cliente, Datos, Factura, Gasto, Linea, Num, PRIMER_ANIO};
 use crate::hacienda::modelo_303::TipoIva;
-use serde::Deserialize;
 use serde_json::Value;
-
-/// Lo que puede ser un documento.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Tipo {
-    Nomina,
-    Gasto,
-    Ingreso,
-    Otro,
-}
 
 /// Un documento entendido y comprobado, listo para apuntar.
 #[derive(Debug, Clone)]
 pub struct Entendido {
     pub apunte: Apunte,
-    /// Qué es, en palabras del modelo («factura de un hotel»).
+    /// Qué es: «factura» o «tique».
     pub que: String,
     /// Si no está en euros: (moneda, total en esa moneda). Antes de guardarlo hay que poner los euros (`en_euros`).
     pub moneda: Option<(String, f64)>,
@@ -50,106 +41,119 @@ pub struct Entendido {
     pub avisos: Vec<String>,
 }
 
-/// Una nómina, un gasto o una factura emitida, como los guarda la app. (Hay pocos a la vez: no hace falta meterlos
-/// en una caja para que ocupen menos.)
+/// Un gasto o una factura emitida, como los guarda la app. (Hay pocos a la vez: no hace falta meterlos en una caja
+/// para que ocupen menos.)
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum Apunte {
-    Nomina(Nomina),
-    Gasto(Gasto),
+    /// Un gasto por cada tipo de IVA del documento (casi siempre, uno), todos del mismo documento: se guardan juntos.
+    Gasto(Vec<Gasto>),
     Ingreso(Factura),
 }
 
-/* ================= lo que se espera de Claude ================= */
+/* ================= lo que saca el modelo ================= */
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Clase {
-    tipo: String,
-    que: String,
+/// Un campo de texto de lo que ha sacado el modelo (vacío si no está).
+fn texto(c: &Value, k: &str) -> String {
+    match &c[k] {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
 }
 
-#[derive(Deserialize, Debug, Clone, Default)]
-#[serde(deny_unknown_fields)]
-struct NominaLeida {
-    empresa: String,
-    anio: i32,
-    mes: u32,
-    total_devengado: f64,
-    en_especie: f64,
-    irpf: f64,
-    seguridad_social: f64,
-    total_a_deducir: f64,
-    liquido: f64,
+/// Un importe de lo que ha sacado el modelo (None si no está).
+fn numero(v: &Value, k: &str) -> Option<f64> {
+    v[k].as_f64()
 }
 
-#[derive(Deserialize, Debug, Clone, Default)]
-#[serde(deny_unknown_fields)]
-struct GastoLeido {
-    proveedor: String,
-    proveedor_nif: String,
-    proveedor_pais: String,
-    cliente_nif: String,
-    numero: String,
-    fecha: String,
-    concepto: String,
-    categoria: String,
-    moneda: String,
-    base: f64,
-    iva_tipo: f64,
-    iva_cuota: f64,
-    iva_pais: String,
-    iva_desglosado: bool,
-    total: f64,
+/// El impuesto de Canarias (IGIC) o el de Ceuta y Melilla (IPSI), si es el que lleva: allí no se aplica el IVA (art. 3
+/// LIVA).
+fn no_es_iva(c: &Value) -> Option<&str> {
+    c["impuesto"].as_str().filter(|x| ["IGIC", "IPSI"].contains(x))
 }
 
-#[derive(Deserialize, Debug, Clone, Default)]
-#[serde(deny_unknown_fields)]
-struct IngresoLeido {
-    cliente: String,
-    cliente_nif: String,
-    cliente_pais: String,
-    emisor_nif: String,
-    numero: String,
-    fecha: String,
-    concepto: String,
-    moneda: String,
-    base: f64,
-    iva_tipo: f64,
-    iva_cuota: f64,
-    retencion_tipo: f64,
-    retencion_cuota: f64,
-    total: f64,
-    cobrado: bool,
+/// Una línea de IVA del documento: su tipo, su base y su cuota, lo que se vea.
+#[derive(Debug, Clone, Copy)]
+struct Iva {
+    tipo: Option<f64>,
+    base: Option<f64>,
+    cuota: Option<f64>,
 }
 
-/// Lee una respuesta con su tipo: si falta un campo, sobra uno o no es del tipo, no vale.
-fn leer<T: for<'de> Deserialize<'de>>(v: &Value) -> Result<T, String> {
-    T::deserialize(v).map_err(|e| format!("La respuesta de Claude no es la esperada ({e}): no se apunta nada."))
+impl Iva {
+    /// ¿Lleva IVA? (un tipo o una cuota de más de 0)
+    fn con_iva(&self) -> bool {
+        self.tipo.is_some_and(|t| t > 0.0) || self.cuota.is_some_and(|q| q > 0.0)
+    }
 }
 
-/// Qué es el documento, y en pocas palabras.
-pub fn clase(v: &Value) -> Result<(Tipo, String), String> {
-    let c: Clase = leer(v)?;
-    let tipo = match c.tipo.as_str() {
-        "nomina" => Tipo::Nomina,
-        "gasto" => Tipo::Gasto,
-        "ingreso" => Tipo::Ingreso,
-        "otro" => Tipo::Otro,
-        x => return Err(format!("Claude dice que es «{x}», que no es nada de lo que la app sabe apuntar.")),
+/// Las líneas de IVA, con los importes comprobados.
+fn ivas(c: &Value) -> Result<Vec<Iva>, String> {
+    let mut v = Vec::new();
+    for x in c["iva"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let opcion = |k: &str, que: &str| numero(x, k).map(|n| importe(n, que)).transpose();
+        v.push(Iva { tipo: opcion("tipo", "El tipo de IVA")?, base: opcion("base", "La base")?, cuota: opcion("cuota", "El IVA")? });
+    }
+    Ok(v)
+}
+
+/// La retención de IRPF del documento: (tipo, importe); sin retención, ceros.
+fn retencion(c: &Value) -> Result<(f64, f64), String> {
+    let r = &c["retencion"];
+    Ok((importe(numero(r, "tipo").unwrap_or(0.0), "La retención")?, importe(numero(r, "importe").unwrap_or(0.0), "La retención")?))
+}
+
+/// Lo que dice el filtro del lector (`motivo`), en palabras.
+fn motivo_en_llano(m: &str) -> String {
+    match m {
+        "nif" => "un NIF no es válido".into(),
+        "cuentas_iva" => "las cuentas del IVA no cuadran".into(),
+        m => match m.strip_prefix("no_en_ocr:") {
+            Some(k) => {
+                let que = match k {
+                    "p" => "el proveedor",
+                    "pn" => "su NIF",
+                    "n" => "el número",
+                    "tot" => "el total",
+                    "f" => "la fecha",
+                    "cnif" => "el NIF del cliente",
+                    _ => "un dato",
+                };
+                format!("{que} no sale tal cual en el documento")
+            }
+            None => m.to_string(),
+        },
+    }
+}
+
+/// Lo que ha sacado el modelo de un recibo (lo de `lector::Lector::datos`: `campos`, `aceptado` y `motivo`),
+/// comprobado y pasado a lo que guarda la app. `nif` es el tuyo: si es el de quien emite el documento, es una
+/// factura tuya (un ingreso); si no, un gasto. `hoy`, la fecha de hoy.
+pub fn de_recibo(v: &Value, nif: &str, hoy: &str) -> Result<Entendido, String> {
+    let motivo = v["motivo"].as_str().unwrap_or("json");
+    let c = &v["campos"];
+    match motivo {
+        "json" => return Err("El modelo no ha sabido leerlo: no se apunta.".into()),
+        "no_es_factura" => return Err("No es una factura ni un tique: no se apunta.".into()),
+        "faltan" => return Err("No parece un recibo: no se ve quién lo emite, la fecha o el total.".into()),
+        _ => {}
+    }
+    let que = match texto(c, "tipo").as_str() {
+        "rectificativa" => return Err("Es una factura rectificativa: apúntala a mano.".into()),
+        "dua" => return Err("Es un DUA (lo de una importación): apúntalo a mano.".into()),
+        t @ ("factura" | "tique") => t.to_string(),
+        _ => "documento".to_string(),
     };
-    Ok((tipo, limpio(&c.que, 80)))
-}
-
-/// Los datos de un documento de ese tipo, comprobados y pasados a lo que guarda la app.
-pub fn entender(tipo: Tipo, v: &Value, que: String, nif: &str, hoy: &str) -> Result<Entendido, String> {
-    let mut e = match tipo {
-        Tipo::Nomina => nomina(leer(v)?, hoy)?,
-        Tipo::Gasto => gasto(leer(v)?, nif, hoy)?,
-        Tipo::Ingreso => ingreso(leer(v)?, nif, hoy)?,
-        Tipo::Otro => return Err("No es una nómina, un gasto ni un ingreso.".into()),
-    };
+    if c["recargo"].as_array().is_some_and(|a| !a.is_empty()) {
+        return Err("Lleva recargo de equivalencia: apúntalo a mano.".into());
+    }
+    let emitida = es_mio(&texto(c, "proveedor_nif"), nif);
+    let mut e = if emitida { ingreso(c, hoy)? } else { gasto(c, nif, hoy)? };
     e.que = que;
+    if motivo != "ok" {
+        e.avisos.insert(0, format!("Revísalo bien: {}.", motivo_en_llano(motivo)));
+    }
     Ok(e)
 }
 
@@ -201,6 +205,36 @@ fn nif_limpio(s: &str) -> String {
     }
 }
 
+/// ¿Es tu NIF? A veces el modelo le pone delante un país que no es («PT12345678Z»): si lo demás es el tuyo, también.
+fn es_mio(suyo: &str, mio: &str) -> bool {
+    let (s, m) = (nif_limpio(suyo), nif_limpio(mio));
+    !m.is_empty() && (s == m || (nif_espanol(&m) && s.len() == 11 && s.ends_with(&m) && s.as_bytes()[..2].iter().all(u8::is_ascii_uppercase)))
+}
+
+/// ¿Tiene la forma de un NIF español (DNI, NIE o el de una empresa)? Solo la forma: la letra no se mira.
+fn nif_espanol(n: &str) -> bool {
+    let b = n.as_bytes();
+    let digitos = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    b.len() == 9
+        && ((digitos(0..8) && b[8].is_ascii_alphabetic())
+            || (b"XYZ".contains(&b[0]) && digitos(1..8) && b[8].is_ascii_alphabetic())
+            || (b"ABCDEFGHJKLMNPQRSUVW".contains(&b[0]) && digitos(1..8) && b[8].is_ascii_alphanumeric()))
+}
+
+/// El país de un NIF: «ES» si es español; el de su prefijo, si es un número de IVA de otro país de la UE; si no,
+/// vacío (no se sabe).
+fn pais_de_nif(s: &str) -> String {
+    let n = nif_limpio(s);
+    if nif_espanol(&n) {
+        return "ES".into();
+    }
+    match n.get(..2) {
+        Some("GR") if n.len() > 4 => "EL".into(),
+        Some(p) if UE.contains(&p) && n.len() > 4 => p.into(),
+        _ => String::new(),
+    }
+}
+
 /// Un país en dos letras mayúsculas («GR» es «EL» para el IVA); vacío si no lo es.
 fn pais(s: &str) -> String {
     let p = s.trim().to_uppercase();
@@ -220,39 +254,6 @@ fn moneda(s: &str) -> Result<String, String> {
         x => Err(format!("No sé qué moneda es «{x}»: no se apunta.")),
     }
 }
-
-/* ================= nómina ================= */
-
-/// Una nómina: lo devengado menos lo deducido tiene que dar el líquido (que puede ser negativo, si cobras en
-/// especie), y el IRPF y la Seguridad Social no pueden ser más que lo deducido.
-fn nomina(r: NominaLeida, hoy: &str) -> Result<Entendido, String> {
-    let empresa = limpio(&r.empresa, 80);
-    if empresa.is_empty() {
-        return Err("No se ve de qué empresa es la nómina: no se apunta.".into());
-    }
-    if !(1..=12).contains(&r.mes) || r.anio < PRIMER_ANIO || format!("{}-{:02}", r.anio, r.mes).as_str() > fmt::ym(hoy) {
-        return Err(format!("La nómina dice que es del mes {} de {}, que no vale: no se apunta.", r.mes, r.anio));
-    }
-    let devengado = importe(r.total_devengado, "Lo devengado")?;
-    let especie = importe(r.en_especie, "Lo cobrado en especie")?;
-    let irpf = importe(r.irpf, "El IRPF")?;
-    let ss = importe(r.seguridad_social, "La Seguridad Social")?;
-    let deducir = importe(r.total_a_deducir, "El total a deducir")?;
-    if !r.liquido.is_finite() || !cuadra(devengado - deducir, r.liquido) {
-        return Err(format!("No cuadra: devengado {} menos deducciones {} no da el líquido {}. No se apunta.", fmt::eur(devengado), fmt::eur(deducir), fmt::eur(r.liquido)));
-    }
-    if irpf + ss > deducir + 0.05 {
-        return Err("No cuadra: el IRPF y la Seguridad Social suman más que las deducciones. No se apunta.".into());
-    }
-    if especie > devengado + 0.05 {
-        return Err("No cuadra: lo cobrado en especie es más que lo devengado. No se apunta.".into());
-    }
-    let n = Nomina { id: uid(), anio: r.anio, empresa, mes: r.mes, dinerario: r2((devengado - especie).max(0.0)), especie, retenciones: irpf, ss, doc: String::new() };
-    n.validar().map_err(|e| format!("{e} No se apunta."))?;
-    Ok(Entendido { apunte: Apunte::Nomina(n), que: String::new(), moneda: None, avisos: Vec::new() })
-}
-
-/* ================= gasto ================= */
 
 /// Un tipo de IVA español de hoy (4, 10 o 21 %: los del 303, `modelo_303::TipoIva`; el 0 % es sin IVA).
 fn tipo_iva(t: f64) -> Result<f64, String> {
@@ -282,104 +283,191 @@ fn tipo_iva_gasto(t: f64, fecha: &str) -> Result<f64, String> {
     tipo_iva(t)
 }
 
-/// Un gasto. Con el IVA aparte, base + IVA tiene que dar el total; con el IVA incluido, la base sale del total; sin
-/// IVA, lo que cuenta es lo pagado (con las tasas que no son IVA, como las de un aeropuerto).
-fn gasto(r: GastoLeido, nif: &str, hoy: &str) -> Result<Entendido, String> {
-    let fecha = fecha(&r.fecha, hoy)?;
-    let moneda = moneda(&r.moneda)?;
-    let (base, cuota, total) = (importe(r.base, "La base")?, importe(r.iva_cuota, "El IVA")?, importe(r.total, "El total")?);
-    let tipo = importe(r.iva_tipo, "El tipo de IVA")?;
+/// Lo que lleva IVA a un tipo: (tipo, base, cuota).
+type Parte = (f64, f64, f64);
+
+/// Lo que lleva IVA, por tipos (`Parte`), con las líneas del mismo tipo juntas; y la base de lo que va sin
+/// IVA (líneas sin tipo o al 0 %). La cuota que no se ve sale de base × tipo (la calcula la app); la base que no se
+/// ve, solo si hay una línea con IVA: el total más la retención, menos su cuota y lo que va sin IVA. Si falta algo
+/// más, no se sabe.
+fn por_tipos(ivas: &[Iva], total: f64, ret: f64) -> Result<(Vec<Parte>, f64), String> {
+    let sin_iva = r2(ivas.iter().filter(|x| !x.con_iva()).map(|x| x.base.unwrap_or(0.0)).sum());
+    let con_iva: Vec<&Iva> = ivas.iter().filter(|x| x.con_iva()).collect();
+    let mut partes: Vec<Parte> = Vec::new();
+    for x in &con_iva {
+        let Some(tipo) = x.tipo else { return Err("Hay una cuota de IVA sin su tipo: apúntalo a mano.".into()) };
+        let base = match (x.base, x.cuota) {
+            (Some(b), _) => b,
+            (None, Some(q)) if con_iva.len() == 1 => r2(total + ret - q - sin_iva),
+            _ => return Err("No se ven las bases de cada tipo de IVA: apúntalo a mano.".into()),
+        };
+        let cuota = x.cuota.unwrap_or_else(|| r2(base * tipo / 100.0));
+        match partes.iter_mut().find(|p| (p.0 - tipo).abs() < 0.01) {
+            Some(p) => (p.1, p.2) = (r2(p.1 + base), r2(p.2 + cuota)),
+            None => partes.push((tipo, base, cuota)),
+        }
+    }
+    Ok((partes, sin_iva))
+}
+
+/* ================= gasto ================= */
+
+/// Un gasto. Con el IVA aparte, base + IVA (− la retención, si la hay) tiene que dar el total, y va un gasto por
+/// tipo; si el total es otro, no se sabe qué es lo de más o de menos (una tasa sin IVA, otro tipo que no se ha leído)
+/// y no se apunta. Con el IVA incluido, la base sale del total; sin IVA, lo que cuenta es lo pagado (con las tasas
+/// que no son IVA, como las de un aeropuerto).
+fn gasto(c: &Value, nif: &str, hoy: &str) -> Result<Entendido, String> {
+    let fecha = fecha(&texto(c, "fecha"), hoy)?;
+    let moneda = moneda(&texto(c, "moneda"))?;
+    let total = importe(numero(c, "total").unwrap_or(0.0), "El total")?;
     if total <= fmt::DIF {
         return Err("El gasto sale a 0: no se apunta.".into());
     }
-    let cat = CATS.iter().find(|c| c.id == r.categoria).ok_or_else(|| format!("La categoría «{}» no es de la app: no se apunta.", r.categoria))?;
-    let proveedor_pais = pais(&r.proveedor_pais);
-    let con_iva = tipo > 0.0 || cuota > 0.0;
-    let iva_pais = match pais(&r.iva_pais) {
+    let ivas = ivas(c)?;
+    let (ret_tipo, ret) = retencion(c)?;
+    let mut avisos = Vec::new();
+    let cat = match CATS.iter().find(|x| x.id == texto(c, "categoria")) {
+        Some(x) => x,
+        None => {
+            avisos.push("No se sabe de qué categoría es: queda en «Otros». Revísala.".into());
+            cat_de("otros")
+        }
+    };
+    let proveedor_pais = pais(&texto(c, "proveedor_pais"));
+    if c["inversion_sujeto_pasivo"] == Value::Bool(true) && proveedor_pais == "ES" {
+        return Err("Lleva inversión del sujeto pasivo de una empresa de España: apúntalo a mano.".into());
+    }
+    let con_iva = ivas.iter().any(Iva::con_iva);
+    let desglosado = c["iva_desglosado"] == Value::Bool(true);
+    let iva_pais = match pais(&texto(c, "iva_pais")) {
         p if p.is_empty() => proveedor_pais.clone(),
         p => p,
     };
-    if con_iva && r.iva_desglosado && !cuadra(base + cuota, total) {
-        return Err(format!("No cuadra: base {} más IVA {} no da el total {}. No se apunta.", num(base), num(cuota), num(total)));
-    }
-    let mut avisos = Vec::new();
-    let mut g = Gasto {
-        id: uid(),
-        proveedor: limpio(&r.proveedor, 80),
-        nif: nif_limpio(&r.proveedor_nif),
-        concepto: limpio(&r.concepto, 80),
+    let modelo = Gasto {
+        proveedor: limpio(&texto(c, "proveedor"), 80),
+        nif: nif_limpio(&texto(c, "proveedor_nif")),
+        concepto: limpio(&texto(c, "concepto"), 80),
         categoria: cat.id.into(),
         fecha,
-        num_factura: limpio(&r.numero, 40),
+        num_factura: limpio(&texto(c, "numero"), 40),
         ..Default::default()
     };
-    if g.proveedor.is_empty() {
+    if modelo.proveedor.is_empty() {
         return Err("No se ve quién es el proveedor: no se apunta.".into());
     }
-    if con_iva && iva_pais == "ES" {
-        // IVA español: con la cuota aparte, la del documento (puede mezclar tipos); incluido, sale del total.
-        let tipo = tipo_iva_gasto(tipo, &g.fecha)?;
-        let (base, cuota) = if r.iva_desglosado { (base, cuota) } else { (r2(total / (1.0 + tipo / 100.0)), r2(total - r2(total / (1.0 + tipo / 100.0)))) };
-        if cuota > r2(base * 0.21) + 0.05 {
-            return Err("No cuadra: el IVA es más del 21 % de la base. No se apunta.".into());
+    let uno = |origen: &str, base: f64, tipo: f64| Gasto { id: uid(), origen: origen.into(), base: Num::de(base), iva_tipo: Num::de(tipo), ..modelo.clone() };
+    let mut gastos = Vec::new();
+    if let (true, Some(imp)) = (con_iva, no_es_iva(c)) {
+        // IGIC o IPSI: no son el IVA, así que no se deducen en el 303; todo es gasto.
+        gastos.push(uno("sin", r2(total + ret), 0.0));
+        avisos.push(format!("Lleva {imp}, no IVA: no se deduce en tu 303; cuenta entero como gasto."));
+    } else if con_iva && iva_pais == "ES" && desglosado {
+        // IVA español aparte: un gasto por tipo (el 390 los separa) y, si hay, otro con lo que va sin IVA.
+        let (partes, sin_iva) = por_tipos(&ivas, total, ret)?;
+        let (base, cuota) = (partes.iter().map(|p| p.1).sum::<f64>() + sin_iva, partes.iter().map(|p| p.2).sum::<f64>());
+        if !cuadra(base + cuota - ret, total) && !cuadra(base + cuota, total) {
+            return Err(format!(
+                "No cuadra: base {} más IVA {} no da el total {} (puede llevar algo sin IVA, como la tasa de Tráfico de una ITV, o un tipo de IVA que no se ha leído). Apúntalo a mano.",
+                num(base),
+                num(cuota),
+                num(total)
+            ));
         }
-        let mio = !nif_limpio(&r.cliente_nif).is_empty() && (nif.is_empty() || nif_limpio(&r.cliente_nif) == nif_limpio(nif));
-        g.origen = "es".into();
-        g.base = Num::de(base);
-        g.iva_tipo = Num::de(tipo);
-        // La cuota, solo si no es la de base × tipo (si no, la calcula la app y sigue a la base si se cambia).
-        g.cuota = if (r2(base * tipo / 100.0) - cuota).abs() < fmt::DIF { Num(None) } else { Num::de(cuota) };
-        g.iva_no_ded = !(r.iva_desglosado && mio);
-        if !r.iva_desglosado {
-            avisos.push("Su IVA no se deduce: viene incluido, sin la cuota aparte (art. 7.2 del Reglamento de facturación). Cuenta entero en el IRPF.".into());
-        } else if !mio {
+        let cliente = texto(c, "cliente_nif");
+        let mio = !cliente.is_empty() && (nif.is_empty() || es_mio(&cliente, nif));
+        for (tipo, base, cuota) in partes {
+            let tipo = tipo_iva_gasto(tipo, &modelo.fecha)?;
+            if cuota > r2(base * 0.21) + 0.05 {
+                return Err("No cuadra: el IVA es más del 21 % de la base. No se apunta.".into());
+            }
+            let mut g = uno("es", base, tipo);
+            // La cuota, solo si no es la de base × tipo (si no, la calcula la app y sigue a la base si se cambia).
+            g.cuota = if (r2(base * tipo / 100.0) - cuota).abs() < fmt::DIF { Num(None) } else { Num::de(cuota) };
+            g.iva_no_ded = !mio;
+            gastos.push(g);
+        }
+        if sin_iva > fmt::DIF {
+            gastos.push(uno("sin", sin_iva, 0.0));
+        }
+        if !mio {
             avisos.push("Su IVA no se deduce: la factura no va a tu nombre con tu NIF (art. 97 LIVA). Cuenta entero en el IRPF.".into());
         }
+        if gastos.len() > 1 {
+            avisos.push(format!("Lleva varios tipos de IVA: van {} gastos, uno por tipo, del mismo documento.", gastos.len()));
+            if cat.especial == "dietas" {
+                avisos.push("El límite de las dietas es por día, y aquí van varios gastos del mismo: revísalo.".into());
+            }
+        }
+    } else if con_iva && iva_pais == "ES" {
+        // IVA español incluido, sin la cuota aparte: no se deduce, y la base sale del total (al tipo de la línea
+        // con más base; da igual cuál: todo cuenta en el IRPF).
+        let tipo = ivas.iter().filter_map(|x| x.tipo.filter(|t| *t > 0.0).map(|t| (t, x.base.unwrap_or(0.0)))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
+        let Some(tipo) = tipo else { return Err("Hay una cuota de IVA sin su tipo: apúntalo a mano.".into()) };
+        let tipo = tipo_iva_gasto(tipo, &modelo.fecha)?;
+        let mut g = uno("es", r2((total + ret) / (1.0 + tipo / 100.0)), tipo);
+        g.iva_no_ded = true;
+        gastos.push(g);
+        avisos.push("Su IVA no se deduce: viene incluido, sin la cuota aparte (art. 7.2 del Reglamento de facturación). Cuenta entero en el IRPF.".into());
     } else if con_iva {
         // IVA de otro país: no se deduce en tu 303, así que todo es gasto.
-        g.origen = "sin".into();
-        g.base = Num::de(total);
-        g.iva_tipo = Num::de(0.0);
+        gastos.push(uno("sin", total, 0.0));
         avisos.push(format!("Lleva IVA de otro país ({}): no se deduce en tu 303; cuenta entero como gasto.", if iva_pais.is_empty() { "?" } else { &iva_pais }));
     } else {
-        if base > total + 0.05 {
-            return Err(format!("No cuadra: la base {} es más que el total {}. No se apunta.", num(base), num(total)));
-        }
-        g.base = Num::de(total);
         let ue = UE.contains(&proveedor_pais.as_str()) && proveedor_pais != "ES";
         let fuera = !proveedor_pais.is_empty() && !UE.contains(&proveedor_pais.as_str());
         if cat.origen == "sin" || !(ue || fuera) {
-            g.origen = "sin".into();
-            g.iva_tipo = Num::de(0.0);
+            gastos.push(uno("sin", r2(total + ret), 0.0));
             if proveedor_pais.is_empty() {
                 avisos.push("No se ve de qué país es el proveedor: queda «sin IVA». Revísalo.".into());
             }
         } else {
             // Inversión del sujeto pasivo: el IVA lo pones tú (y te lo deduces), al tipo de la categoría.
-            g.origen = if ue { "ue" } else { "extra" }.into();
-            g.iva_tipo = Num::de(if cat.iva > 0.0 { cat.iva } else { 21.0 });
+            gastos.push(uno(if ue { "ue" } else { "extra" }, total, if cat.iva > 0.0 { cat.iva } else { 21.0 }));
             avisos.push(format!("Sin IVA de una empresa {}: lo autoliquidas tú en el 303 (inversión del sujeto pasivo).", if ue { "de la UE" } else { "de fuera de la UE" }));
         }
     }
+    if ret > fmt::DIF {
+        avisos.push(format!("Lleva una retención del {} ({}): esa parte no se la pagas a quien te factura; la ingresas tú en Hacienda (modelo 111). La app no hace el 111.", fmt::pct(ret_tipo), num(ret)));
+    }
+    if c["criterio_caja"] == Value::Bool(true) {
+        avisos.push("Es de criterio de caja: su IVA se deduce cuando la pagas, no en su fecha (art. 163 terdecies LIVA). Revisa la fecha.".into());
+    }
     let original = (moneda != "EUR").then_some((moneda, total));
-    Ok(Entendido { apunte: Apunte::Gasto(g), que: String::new(), moneda: original, avisos })
+    Ok(Entendido { apunte: Apunte::Gasto(gastos), que: String::new(), moneda: original, avisos })
 }
 
 /* ================= ingreso ================= */
 
-/// Una factura emitida (o el aviso de pago de un cliente): base + IVA − retención tiene que dar el total (o base +
-/// IVA, si el total no resta la retención), con un solo tipo de IVA y una retención de las que hay.
-fn ingreso(r: IngresoLeido, nif: &str, hoy: &str) -> Result<Entendido, String> {
-    let fecha = fecha(&r.fecha, hoy)?;
-    let moneda = moneda(&r.moneda)?;
-    let (base, cuota, total) = (importe(r.base, "La base")?, importe(r.iva_cuota, "El IVA")?, importe(r.total, "El total")?);
-    let (tipo, ret_tipo, ret) = (importe(r.iva_tipo, "El tipo de IVA")?, importe(r.retencion_tipo, "La retención")?, importe(r.retencion_cuota, "La retención")?);
+/// Una factura que emitiste tú (para traer las de otro programa): cada tipo de IVA, una línea; base × tipo tiene que
+/// dar su cuota, la retención tiene que ser de las que hay y base + IVA − retención tiene que dar el total (o base +
+/// IVA, si el total no resta la retención).
+fn ingreso(c: &Value, hoy: &str) -> Result<Entendido, String> {
+    let fecha = fecha(&texto(c, "fecha"), hoy)?;
+    let moneda = moneda(&texto(c, "moneda"))?;
+    let total = importe(numero(c, "total").unwrap_or(0.0), "El total")?;
+    let (ret_tipo, ret) = retencion(c)?;
+    let ivas = ivas(c)?;
+    if let (true, Some(imp)) = (ivas.iter().any(Iva::con_iva), no_es_iva(c)) {
+        return Err(format!("Es una factura tuya con {imp}, que la app no lleva: apúntala a mano."));
+    }
+    let (partes, sin_iva) = por_tipos(&ivas, total, ret)?;
+    // Sin líneas de IVA: todo es base (el total más la retención).
+    let sin_iva = if partes.is_empty() && sin_iva <= fmt::DIF { r2(total + ret) } else { sin_iva };
+    let mut lineas: Vec<(f64, f64)> = Vec::new();
+    for (tipo, base, cuota) in &partes {
+        let tipo = tipo_iva(*tipo)?;
+        if !cuadra(r2(base * tipo / 100.0), *cuota) {
+            return Err(format!("No cuadra: el {} de {} no es {}. No se apunta.", fmt::pct(tipo), num(*base), num(*cuota)));
+        }
+        lineas.push((tipo, *base));
+    }
+    if sin_iva > fmt::DIF {
+        lineas.push((0.0, sin_iva));
+    }
+    let base = r2(lineas.iter().map(|l| l.1).sum());
+    let cuota = r2(partes.iter().map(|p| p.2).sum());
     if base <= fmt::DIF {
         return Err("El ingreso sale a 0: no se apunta.".into());
-    }
-    let tipo = if tipo > 0.0 || cuota > 0.0 { tipo_iva(tipo)? } else { 0.0 };
-    if !cuadra(r2(base * tipo / 100.0), cuota) {
-        return Err(format!("No cuadra: el {} de {} no es {} (¿varios tipos de IVA?). Apúntala a mano.", fmt::pct(tipo), num(base), num(cuota)));
     }
     if ![0.0, 7.0, 15.0].iter().any(|x| (x - ret_tipo).abs() < 0.01) {
         return Err(format!("Una retención del {} no es la de un profesional (15 % o 7 %): no se apunta.", fmt::pct(ret_tipo)));
@@ -390,43 +478,48 @@ fn ingreso(r: IngresoLeido, nif: &str, hoy: &str) -> Result<Entendido, String> {
     if !cuadra(base + cuota - ret, total) && !cuadra(base + cuota, total) {
         return Err(format!("No cuadra: base {} más IVA {} menos retención {} no da el total {}. No se apunta.", num(base), num(cuota), num(ret), num(total)));
     }
-    let cliente_pais = pais(&r.cliente_pais);
+    let cliente_nif = nif_limpio(&texto(c, "cliente_nif"));
+    // El país lo dice su NIF; si no, el que ha leído el modelo en su dirección, pero solo si es de fuera de la UE: «ES» es
+    // lo que pone cuando no ve ninguno, y a una empresa de la UE sin su número de IVA no se sabe si va sin IVA.
+    let mut cliente_pais = pais_de_nif(&cliente_nif);
+    let leido = pais(&texto(c, "cliente_pais"));
+    if cliente_pais.is_empty() && !leido.is_empty() && leido != "ES" && !UE.contains(&leido.as_str()) {
+        cliente_pais = leido;
+    }
     let mut avisos = Vec::new();
-    let operacion = if tipo > 0.0 {
+    let operacion = if cuota > fmt::DIF {
         "nacional"
     } else if cliente_pais == "ES" {
         avisos.push("Sin IVA a un cliente de España: queda como exenta. Revisa el motivo en la factura.".into());
         "exenta"
     } else if UE.contains(&cliente_pais.as_str()) {
         "ue"
-    } else {
-        if cliente_pais.is_empty() {
-            avisos.push("No se ve de qué país es el cliente: queda «fuera de la UE». Revísalo.".into());
-        }
+    } else if !cliente_pais.is_empty() {
+        avisos.push(format!("Sin IVA a un cliente de fuera de la UE ({cliente_pais}). Revisa el país y la operación en la factura."));
         "extra"
+    } else {
+        return Err("Va sin IVA y no se sabe de qué país es el cliente (ni por su NIF ni por su dirección): no se sabe qué operación es. Apúntala a mano en Facturas.".into());
     };
-    let cliente = Cliente { nombre: limpio(&r.cliente, 80), nif: nif_limpio(&r.cliente_nif), pais: cliente_pais, operacion: operacion.into(), ..Default::default() };
+    let cliente = Cliente { nombre: limpio(&texto(c, "cliente_nombre"), 80), nif: cliente_nif, pais: cliente_pais, operacion: operacion.into(), ..Default::default() };
     if cliente.nombre.is_empty() {
         return Err("No se ve quién es el cliente: no se apunta.".into());
     }
-    // Tuya y con número: ya está emitida. Si no (el aviso de pago de un cliente), en borrador: al emitirla le da
-    // número tu serie. Hay que hacer factura siempre, también sin IVA (art. 2.1 del Reglamento de facturación).
-    let tuya = !r.emisor_nif.trim().is_empty() && (nif.is_empty() || nif_limpio(&r.emisor_nif) == nif_limpio(nif));
-    let numero = limpio(&r.numero, 40);
-    let emitida = tuya && !numero.is_empty();
+    // Tuya y con número: ya está emitida. Sin número, en borrador: al emitirla le da número tu serie.
+    let numero = limpio(&texto(c, "numero"), 40);
+    let emitida = !numero.is_empty();
     if !emitida {
-        avisos.push("Queda en borrador: revísala en Facturas y emítela con E (le da número de tu serie).".into());
+        avisos.push("No se ve su número: queda en borrador; revísala en Facturas y emítela con E (le da número de tu serie).".into());
     }
+    let concepto = limpio(&texto(c, "concepto"), 120);
     let ahora = fmt::ahora();
     let f = Factura {
         id: uid(),
         estado: if emitida { "emitida" } else { "borrador" }.into(),
         numero: if emitida { numero } else { String::new() },
-        cobrada: r.cobrado.then(|| fecha.clone()),
         fecha,
         operacion: operacion.into(),
         cliente,
-        lineas: vec![Linea { concepto: limpio(&r.concepto, 120), cantidad: Num::de(1.0), precio: Num::de(base), iva: Num::de(tipo) }],
+        lineas: lineas.into_iter().map(|(tipo, base)| Linea { concepto: concepto.clone(), cantidad: Num::de(1.0), precio: Num::de(base), iva: Num::de(tipo) }).collect(),
         retencion: Num::de(ret_tipo),
         creada: ahora.clone(),
         emitida: emitida.then_some(ahora),
@@ -444,7 +537,8 @@ fn num(x: f64) -> String {
 /* ================= en euros, repetidos y guardar ================= */
 
 impl Entendido {
-    /// Pasa a euros un documento en otra moneda con lo que te costó (o te pagaron) en euros: todo en proporción.
+    /// Pasa a euros un documento en otra moneda con lo que te costó (o te pagaron) en euros: todo en proporción (lo
+    /// que se va al redondear, en el último).
     pub fn en_euros(&mut self, euros: f64) -> Result<(), String> {
         let Some((m, total)) = self.moneda.clone() else { return Ok(()) };
         if !euros.is_finite() || euros <= fmt::DIF || euros > 1e7 {
@@ -452,15 +546,22 @@ impl Entendido {
         }
         let k = euros / total;
         match &mut self.apunte {
-            Apunte::Gasto(g) => {
-                if g.origen == "es" {
-                    let base = r2(g.base.v() * k);
+            Apunte::Gasto(gs) => {
+                let mut resto = r2(euros);
+                let n = gs.len();
+                for (i, g) in gs.iter_mut().enumerate() {
+                    let ultimo = i + 1 == n;
+                    let cuota = g.cuota.0.unwrap_or(r2(g.base.v() * g.iva_tipo.v() / 100.0));
+                    let base = if ultimo && g.origen != "es" { resto } else { r2(g.base.v() * k) };
                     g.base = Num::de(base);
-                    g.cuota = Num::de(r2(euros - base));
-                } else {
-                    g.base = Num::de(r2(euros));
+                    resto = r2(resto - base);
+                    if g.origen == "es" {
+                        let cuota = if ultimo { resto } else { r2(cuota * k) };
+                        g.cuota = Num::de(cuota);
+                        resto = r2(resto - cuota);
+                    }
+                    g.notas = limpio(&format!("{} En {m}: {}.", g.notas, num(total)), 200);
                 }
-                g.notas = limpio(&format!("{} En {m}: {}.", g.notas, num(total)), 200);
             }
             Apunte::Ingreso(f) => {
                 for l in &mut f.lineas {
@@ -468,7 +569,6 @@ impl Entendido {
                 }
                 f.notas = limpio(&format!("{} En {m}: {}.", f.notas, num(total)), 200);
             }
-            Apunte::Nomina(_) => {}
         }
         self.moneda = None;
         Ok(())
@@ -479,17 +579,13 @@ impl Entendido {
 pub fn repetido(d: &Datos, e: &Entendido) -> Option<String> {
     let igual = |a: &str, b: &str| !a.trim().is_empty() && a.trim().to_lowercase() == b.trim().to_lowercase();
     match &e.apunte {
-        Apunte::Nomina(n) => d
-            .nominas
-            .iter()
-            .find(|x| x.anio == n.anio && x.mes == n.mes && igual(&x.empresa, &n.empresa) && cuadra(x.dinerario, n.dinerario) && cuadra(x.especie, n.especie) && cuadra(x.retenciones, n.retenciones))
-            .map(|_| format!("Ya tienes esta nómina ({} de {}).", fmt::MESES[n.mes as usize - 1], n.anio)),
-        Apunte::Gasto(g) => d
-            .gastos
-            .iter()
-            .filter(|x| !x.es_recibo())
-            .find(|x| (igual(&x.num_factura, &g.num_factura) && (igual(&x.proveedor, &g.proveedor) || igual(&x.nif, &g.nif))) || (x.fecha == g.fecha && igual(&x.proveedor, &g.proveedor) && cuadra(x.base.v(), g.base.v())))
-            .map(|x| format!("Ya tienes este gasto ({}, {}).", x.proveedor, fmt::fecha_corta(&x.fecha))),
+        Apunte::Gasto(gs) => gs.iter().find_map(|g| {
+            d.gastos
+                .iter()
+                .filter(|x| !x.es_recibo())
+                .find(|x| (igual(&x.num_factura, &g.num_factura) && (igual(&x.proveedor, &g.proveedor) || igual(&x.nif, &g.nif))) || (x.fecha == g.fecha && igual(&x.proveedor, &g.proveedor) && cuadra(x.base.v(), g.base.v())))
+                .map(|x| format!("Ya tienes este gasto ({}, {}).", x.proveedor, fmt::fecha_corta(&x.fecha)))
+        }),
         Apunte::Ingreso(f) => {
             let base = |x: &Factura| x.lineas.iter().map(|l| l.cantidad.v() * l.precio.v()).sum::<f64>();
             d.facturas
@@ -505,14 +601,8 @@ pub fn repetido(d: &Datos, e: &Entendido) -> Option<String> {
 /// usa tu cliente si ya lo tienes (por NIF o nombre); si ya está emitida, el cliente nuevo queda en tus clientes.
 pub fn guardar(d: &mut Datos, e: Entendido, doc: String) -> &'static str {
     match e.apunte {
-        Apunte::Nomina(mut n) => {
-            n.doc = doc;
-            d.nominas.push(n);
-            "Empleo › Nóminas"
-        }
-        Apunte::Gasto(mut g) => {
-            g.doc = doc;
-            d.gastos.push(g);
+        Apunte::Gasto(gs) => {
+            d.gastos.extend(gs.into_iter().map(|g| Gasto { doc: doc.clone(), ..g }));
             "Autónomo › Gastos"
         }
         Apunte::Ingreso(mut f) => {
@@ -551,20 +641,23 @@ mod tests {
     const HOY: &str = "2026-11-20";
     const YO: &str = "12345678Z";
 
-    fn g(v: Value) -> Result<Entendido, String> {
-        entender(Tipo::Gasto, &v, "un tique".into(), YO, HOY)
+    /// Lo que saca el lector: los campos, aceptados por su filtro.
+    fn leido(campos: Value) -> Value {
+        json!({"campos": campos, "aceptado": true, "motivo": "ok"})
     }
-    fn i(v: Value) -> Result<Entendido, String> {
-        entender(Tipo::Ingreso, &v, "una factura".into(), YO, HOY)
+    fn g(c: Value) -> Result<Entendido, String> {
+        de_recibo(&leido(c), YO, HOY)
     }
-    fn n(v: Value) -> Result<Entendido, String> {
-        entender(Tipo::Nomina, &v, "una nómina".into(), YO, HOY)
-    }
-    fn gasto_de(e: &Entendido) -> &Gasto {
+    fn gastos_de(e: &Entendido) -> &[Gasto] {
         match &e.apunte {
             Apunte::Gasto(g) => g,
             x => panic!("{x:?}"),
         }
+    }
+    fn gasto_de(e: &Entendido) -> &Gasto {
+        let g = gastos_de(e);
+        assert_eq!(g.len(), 1, "{g:?}");
+        &g[0]
     }
     fn factura_de(e: &Entendido) -> &Factura {
         match &e.apunte {
@@ -573,26 +666,21 @@ mod tests {
         }
     }
 
-    /// Un gasto inventado, con IVA español aparte y a tu nombre; cada prueba cambia lo suyo.
+    /// Un gasto inventado, con IVA español aparte y a tu nombre, como lo saca el modelo; cada prueba cambia lo suyo.
     fn tique() -> Value {
-        json!({"proveedor": "Papelería Inventada SL", "proveedor_nif": "B00000000", "proveedor_pais": "ES", "cliente_nif": "ES12345678Z",
-               "numero": "A-17", "fecha": "2026-10-02", "concepto": "Folios", "categoria": "material", "moneda": "EUR",
-               "base": 100.0, "iva_tipo": 21.0, "iva_cuota": 21.0, "iva_pais": "ES", "iva_desglosado": true, "total": 121.0})
+        json!({"tipo": "factura", "numero": "A-17", "fecha": "2026-10-02", "fecha_operacion": null, "rectifica_a": null,
+               "proveedor": "Papelería Inventada SL", "proveedor_nif": "B00000000", "proveedor_pais": "ES",
+               "cliente_nombre": null, "cliente_nif": "12345678Z", "cliente_domicilio": null, "moneda": "EUR",
+               "iva": [{"tipo": 21.0, "base": 100.0, "cuota": 21.0}], "iva_desglosado": true, "iva_pais": "ES",
+               "recargo": [], "retencion": null, "total": 121.0, "tipo_cambio": null, "exencion": null,
+               "inversion_sujeto_pasivo": false, "criterio_caja": false, "regimen_especial": null, "numero_dua": null,
+               "concepto": "Folios", "categoria": "material", "medio_pago": "tarjeta", "fecha_pago": null})
     }
     fn con(mut v: Value, cambios: Value) -> Value {
         for (k, x) in cambios.as_object().unwrap() {
             v[k] = x.clone();
         }
         v
-    }
-
-    #[test]
-    fn que_es() {
-        assert_eq!(clase(&json!({"tipo": "gasto", "que": "  un   tique "})).unwrap(), (Tipo::Gasto, "un tique".into()));
-        assert!(clase(&json!({"tipo": "factura", "que": ""})).unwrap_err().contains("factura"));
-        assert!(clase(&json!({"tipo": "gasto"})).unwrap_err().contains("no es la esperada"));
-        assert!(clase(&json!({"tipo": "gasto", "que": "", "extra": 1})).unwrap_err().contains("no es la esperada"));
-        assert!(clase(&json!("gasto")).is_err());
     }
 
     /// Con IVA español aparte y a tu nombre: se deduce. Sin tu NIF o con el IVA incluido: no, y la base sale del total.
@@ -602,168 +690,237 @@ mod tests {
         let x = gasto_de(&e);
         assert_eq!((x.origen.as_str(), x.base.v(), x.iva_tipo.v(), x.iva_no_ded, x.categoria.as_str()), ("es", 100.0, 21.0, false, "material"));
         assert!(x.cuota.vacio() && e.avisos.is_empty() && e.moneda.is_none());
-        let e = g(con(tique(), json!({"cliente_nif": ""}))).unwrap();
+        assert_eq!((e.que.as_str(), x.num_factura.as_str(), x.nif.as_str()), ("factura", "A-17", "B00000000"));
+        let e = g(con(tique(), json!({"cliente_nif": null}))).unwrap();
         assert!(gasto_de(&e).iva_no_ded && e.avisos[0].contains("tu NIF"));
         // Un taxi: «IVA incluido 10 %», sin cuota ni base.
-        let e = g(con(tique(), json!({"categoria": "viajes", "cliente_nif": "", "iva_tipo": 10.0, "iva_cuota": 0.0, "base": 0.0, "iva_desglosado": false, "total": 42.0}))).unwrap();
+        let e = g(con(tique(), json!({"tipo": "tique", "categoria": "viajes", "cliente_nif": null, "iva": [{"tipo": 10.0, "base": null, "cuota": null}], "iva_desglosado": false, "total": 42.0}))).unwrap();
         let x = gasto_de(&e);
         assert_eq!((x.base.v(), x.iva_tipo.v(), x.iva_no_ded), (38.18, 10.0, true));
         assert!(x.cuota.vacio(), "3,82 € es el 10 % de 38,18 €: la calcula la app");
         assert!(e.avisos[0].contains("incluido"));
-        // Varios tipos en el mismo tique: la cuota, la del tique.
-        let e = g(con(tique(), json!({"iva_tipo": 10.0, "iva_cuota": 15.0, "total": 115.0}))).unwrap();
-        assert_eq!(gasto_de(&e).cuota.0, Some(15.0));
+        // Con la cuota y sin la base: la base, del total.
+        let e = g(con(tique(), json!({"iva": [{"tipo": 21.0, "base": null, "cuota": 21.0}]}))).unwrap();
+        assert_eq!(gasto_de(&e).base.v(), 100.0);
+        // Con la base y sin la cuota: la calcula la app.
+        let e = g(con(tique(), json!({"iva": [{"tipo": 21.0, "base": 100.0, "cuota": null}]}))).unwrap();
+        assert!(gasto_de(&e).cuota.vacio());
+        // Una categoría que no es de la app: a «Otros», y se dice.
+        let e = g(con(tique(), json!({"categoria": "caprichos"}))).unwrap();
+        assert_eq!(gasto_de(&e).categoria, "otros");
+        assert!(e.avisos[0].contains("Otros"));
+    }
+
+    /// Varios tipos de IVA: un gasto por tipo (las líneas del mismo tipo, juntas) y otro con lo que va sin IVA; todos
+    /// se guardan a la vez y, ya guardados, el mismo documento es repetido.
+    #[test]
+    fn varios_tipos_de_iva() {
+        let lineas = json!([{"tipo": 21.0, "base": 100.0, "cuota": 21.0}, {"tipo": 10.0, "base": 50.0, "cuota": 5.0},
+                            {"tipo": 21.0, "base": 10.0, "cuota": 2.1}, {"tipo": null, "base": 3.0, "cuota": null}]);
+        let e = g(con(tique(), json!({"iva": lineas, "total": 191.1}))).unwrap();
+        let v: Vec<_> = gastos_de(&e).iter().map(|x| (x.origen.as_str(), x.base.v(), x.iva_tipo.v(), x.cuota.0)).collect();
+        assert_eq!(v, [("es", 110.0, 21.0, None), ("es", 50.0, 10.0, None), ("sin", 3.0, 0.0, None)]);
+        assert!(e.avisos.iter().any(|a| a.contains("3 gastos")));
+        let ids: std::collections::HashSet<_> = gastos_de(&e).iter().map(|x| x.id.clone()).collect();
+        assert_eq!(ids.len(), 3);
+        let mut d = Datos::default();
+        guardar(&mut d, e.clone(), "t-abc.pdf".into());
+        assert_eq!(d.gastos.len(), 3);
+        assert!(d.gastos.iter().all(|x| x.doc == "t-abc.pdf" && x.num_factura == "A-17"));
+        assert!(repetido(&d, &e).is_some());
+        // Una comida con dos tipos: el límite de las dietas es por día.
+        let e = g(con(tique(), json!({"categoria": "dietas", "iva": [{"tipo": 10.0, "base": 20.0, "cuota": 2.0}, {"tipo": 21.0, "base": 10.0, "cuota": 2.1}], "total": 34.1}))).unwrap();
+        assert!(e.avisos.iter().any(|a| a.contains("por día")));
+        // Varias bases sin ver: no se sabe.
+        let r = g(con(tique(), json!({"iva": [{"tipo": 21.0, "base": null, "cuota": 21.0}, {"tipo": 10.0, "base": null, "cuota": 5.0}], "total": 176.0})));
+        assert!(r.unwrap_err().contains("bases"));
+    }
+
+    /// Con retención (la factura de una gestoría): base + IVA − retención da el total, y se dice lo del 111.
+    #[test]
+    fn gasto_con_retencion() {
+        let e = g(con(tique(), json!({"categoria": "profesionales", "retencion": {"tipo": 15.0, "importe": 15.0}, "total": 106.0}))).unwrap();
+        let x = gasto_de(&e);
+        assert_eq!((x.base.v(), x.iva_tipo.v(), x.iva_no_ded), (100.0, 21.0, false));
+        assert!(e.avisos.iter().any(|a| a.contains("111")));
+        // Con el total sin restar la retención: también cuadra (la retención no es nada sin IVA).
+        let e = g(con(tique(), json!({"categoria": "profesionales", "retencion": {"tipo": 15.0, "importe": 15.0}, "total": 121.0}))).unwrap();
+        assert_eq!(gasto_de(&e).base.v(), 100.0);
     }
 
     /// De fuera: sin IVA de la UE o de fuera, lo autoliquidas tú al tipo de la categoría; con IVA de otro país, todo
     /// es gasto; y un seguro sin IVA es «sin IVA» venga de donde venga.
     #[test]
     fn gasto_de_fuera() {
-        let sin_iva = json!({"iva_tipo": 0.0, "iva_cuota": 0.0, "iva_pais": "", "iva_desglosado": false, "base": 40.0, "total": 40.0, "categoria": "software"});
+        let sin_iva = json!({"iva": [], "iva_pais": null, "iva_desglosado": false, "total": 40.0, "categoria": "software"});
         let e = g(con(con(tique(), sin_iva.clone()), json!({"proveedor_pais": "US", "moneda": "USD"}))).unwrap();
         let x = gasto_de(&e);
         assert_eq!((x.origen.as_str(), x.base.v(), x.iva_tipo.v()), ("extra", 40.0, 21.0));
         assert_eq!(e.moneda, Some(("USD".into(), 40.0)));
         let e = g(con(con(tique(), sin_iva.clone()), json!({"proveedor_pais": "IE"}))).unwrap();
         assert_eq!(gasto_de(&e).origen, "ue");
-        let e = g(con(con(tique(), sin_iva.clone()), json!({"proveedor_pais": "IE", "categoria": "seguros"}))).unwrap();
-        assert_eq!(gasto_de(&e).origen, "sin");
+        let e = g(con(con(tique(), sin_iva.clone()), json!({"proveedor_pais": "IE", "categoria": "seguros", "tipo": "tique"}))).unwrap();
+        assert_eq!((gasto_de(&e).origen.as_str(), e.que.as_str()), ("sin", "tique"));
         // Sin IVA y de España (un seguro, un banco), o con tasas que no son IVA: cuenta lo pagado.
-        let e = g(con(con(tique(), sin_iva), json!({"base": 30.0, "total": 33.5}))).unwrap();
+        let e = g(con(con(tique(), sin_iva), json!({"total": 33.5}))).unwrap();
         assert_eq!((gasto_de(&e).origen.as_str(), gasto_de(&e).base.v()), ("sin", 33.5));
         // Con el IVA de otro país.
-        let e = g(con(tique(), json!({"proveedor_pais": "DE", "iva_pais": "DE", "iva_tipo": 19.0, "iva_cuota": 19.0, "total": 119.0}))).unwrap();
+        let e = g(con(tique(), json!({"proveedor_pais": "DE", "iva_pais": "DE", "iva": [{"tipo": 19.0, "base": 100.0, "cuota": 19.0}], "total": 119.0}))).unwrap();
         assert_eq!((gasto_de(&e).origen.as_str(), gasto_de(&e).base.v()), ("sin", 119.0));
+        // Con el IGIC de Canarias: no es IVA, cuenta lo pagado. En una factura tuya, a mano.
+        let igic = json!({"impuesto": "IGIC", "iva": [{"tipo": 7.0, "base": 100.0, "cuota": 7.0}], "total": 107.0});
+        let e = g(con(tique(), igic.clone())).unwrap();
+        assert_eq!((gasto_de(&e).origen.as_str(), gasto_de(&e).base.v()), ("sin", 107.0));
+        assert!(e.avisos[0].contains("IGIC"));
+        assert!(g(con(factura(), igic)).unwrap_err().contains("IGIC"));
         // Una empresa de fuera que cobra IVA español sin tu NIF: IVA español, no deducible.
-        let e = g(con(tique(), json!({"proveedor_pais": "US", "cliente_nif": "", "moneda": "USD"}))).unwrap();
+        let e = g(con(tique(), json!({"proveedor_pais": "US", "cliente_nif": null, "moneda": "USD"}))).unwrap();
         assert_eq!((gasto_de(&e).origen.as_str(), gasto_de(&e).iva_no_ded), ("es", true));
     }
 
-    /// Respuestas malas: no se apunta nada.
+    /// Lo que no se apunta: lo que no cuadra, lo que no es un recibo y lo que la app no sabe apuntar.
     #[test]
-    fn gasto_que_no_cuadra() {
+    fn lo_que_no_se_apunta() {
         let malos = [
             (json!({"total": 125.0}), "no da el total"),
             (json!({"fecha": "2026-02-30"}), "no es una fecha"),
-            (json!({"fecha": "02/10/2026"}), "no es una fecha"),
+            (json!({"fecha": null}), "no es una fecha"),
             (json!({"fecha": "2027-01-01"}), "futura"),
             (json!({"fecha": "2019-12-31"}), "2020"),
-            (json!({"iva_tipo": 19.0, "iva_cuota": 19.0, "total": 119.0}), "no existe en España"),
-            (json!({"base": -100.0, "total": -79.0}), "no puede ser"),
-            (json!({"total": 0.0, "base": 0.0, "iva_cuota": 0.0}), "0"),
-            (json!({"categoria": "caprichos"}), "no es de la app"),
+            (json!({"iva": [{"tipo": 19.0, "base": 100.0, "cuota": 19.0}], "total": 119.0}), "no existe en España"),
+            (json!({"iva": [{"tipo": 21.0, "base": -100.0, "cuota": -21.0}], "total": -121.0}), "no puede ser"),
+            (json!({"total": 0.0, "iva": []}), "0"),
             (json!({"moneda": "dólares"}), "moneda"),
             (json!({"proveedor": " "}), "proveedor"),
-            (json!({"iva_tipo": 21.0, "iva_cuota": 40.0, "base": 100.0, "total": 140.0}), "21 %"),
+            (json!({"iva": [{"tipo": 21.0, "base": 100.0, "cuota": 40.0}], "total": 140.0}), "21 %"),
+            (json!({"iva": [{"tipo": null, "base": 100.0, "cuota": 21.0}]}), "sin su tipo"),
+            (json!({"tipo": "rectificativa"}), "rectificativa"),
+            (json!({"tipo": "dua"}), "DUA"),
+            (json!({"recargo": [{"tipo": 5.2, "cuota": 5.2}]}), "recargo"),
+            (json!({"inversion_sujeto_pasivo": true}), "inversión del sujeto pasivo"),
         ];
         for (cambio, error) in malos {
             let r = g(con(tique(), cambio.clone()));
             assert!(r.as_ref().is_err_and(|e| e.contains(error)), "{cambio}: {r:?}");
         }
-        // Rotas: un campo que falta, uno que sobra, un importe en texto.
-        let mut v = tique();
-        v.as_object_mut().unwrap().remove("total");
-        assert!(g(v).unwrap_err().contains("no es la esperada"));
-        assert!(g(con(tique(), json!({"propina": 2.0}))).unwrap_err().contains("no es la esperada"));
-        assert!(g(con(tique(), json!({"total": "121,00"}))).unwrap_err().contains("no es la esperada"));
+        let r = de_recibo(&json!({"campos": con(tique(), json!({"tipo": "otro"})), "aceptado": false, "motivo": "no_es_factura"}), YO, HOY);
+        assert!(r.unwrap_err().contains("No es una factura ni un tique"));
+        // Lo que dice el filtro del lector: sin proveedor, fecha o total no es un recibo; si no ha sabido leerlo, nada;
+        // y lo dudoso entra, pero avisando.
+        let r = de_recibo(&json!({"campos": tique(), "aceptado": false, "motivo": "faltan"}), YO, HOY);
+        assert!(r.unwrap_err().contains("No parece un recibo"));
+        assert!(de_recibo(&json!({"campos": {}, "aceptado": false, "motivo": "json"}), YO, HOY).unwrap_err().contains("no ha sabido"));
+        let e = de_recibo(&json!({"campos": tique(), "aceptado": false, "motivo": "no_en_ocr:tot"}), YO, HOY).unwrap();
+        assert!(e.avisos[0].contains("Revísalo bien") && e.avisos[0].contains("el total"), "{:?}", e.avisos);
     }
 
     /// El 5 %: solo del 1-7-2022 al 30-9-2024 (la luz, el gas, algunos alimentos), y solo en un gasto: hoy no existe y
     /// el 303 no lo calcula.
     #[test]
     fn el_cinco_por_ciento_solo_cuando_existio() {
-        let cinco = json!({"iva_tipo": 5.0, "iva_cuota": 5.0, "total": 105.0});
+        let cinco = json!({"iva": [{"tipo": 5.0, "base": 100.0, "cuota": 5.0}], "total": 105.0});
         let e = g(con(con(tique(), cinco.clone()), json!({"fecha": "2023-02-01"}))).unwrap();
         assert_eq!(gasto_de(&e).iva_tipo.v(), 5.0);
         for fecha in ["2022-06-30", "2024-10-01", "2026-10-02"] {
             let r = g(con(con(tique(), cinco.clone()), json!({"fecha": fecha})));
             assert!(r.as_ref().is_err_and(|e| e.contains("5 %")), "{fecha}: {r:?}");
         }
-        let r = i(con(factura(), json!({"fecha": "2023-02-01", "iva_tipo": 5.0, "iva_cuota": 50.0, "total": 900.0})));
+        let r = g(con(factura(), json!({"fecha": "2023-02-01", "iva": [{"tipo": 5.0, "base": 1000.0, "cuota": 50.0}], "total": 900.0})));
         assert!(r.as_ref().is_err_and(|e| e.contains("5 %")), "{r:?}");
     }
 
-    /// Una nómina: el líquido puede ser negativo (las de en especie); lo que no cuadra no se apunta.
-    #[test]
-    fn nominas() {
-        let base = json!({"empresa": "Empresa Inventada SL", "anio": 2025, "mes": 3, "total_devengado": 3000.0, "en_especie": 0.0,
-                          "irpf": 450.0, "seguridad_social": 195.0, "total_a_deducir": 645.0, "liquido": 2355.0});
-        let e = n(base.clone()).unwrap();
-        let Apunte::Nomina(x) = &e.apunte else { panic!() };
-        assert_eq!((x.anio, x.mes, x.dinerario, x.especie, x.retenciones, x.ss), (2025, 3, 3000.0, 0.0, 450.0, 195.0));
-        // En especie: lo devengado se descuenta y sale a pagar.
-        let especie = json!({"total_devengado": 1000.0, "en_especie": 1000.0, "irpf": 380.0, "seguridad_social": 2.0, "total_a_deducir": 1382.0, "liquido": -382.0});
-        let e = n(con(base.clone(), especie)).unwrap();
-        let Apunte::Nomina(x) = &e.apunte else { panic!() };
-        assert_eq!((x.dinerario, x.especie), (0.0, 1000.0));
-        for (cambio, error) in [
-            (json!({"liquido": 2400.0}), "no da el líquido"),
-            (json!({"irpf": 700.0}), "suman más"),
-            (json!({"en_especie": 4000.0}), "especie"),
-            (json!({"mes": 13}), "no vale"),
-            (json!({"anio": 2026, "mes": 12}), "no vale"),
-            (json!({"empresa": ""}), "empresa"),
-            (json!({"total_devengado": 0.0, "total_a_deducir": 0.0, "irpf": 0.0, "seguridad_social": 0.0, "liquido": 0.0}), "bruto"),
-        ] {
-            let r = n(con(base.clone(), cambio.clone()));
-            assert!(r.as_ref().is_err_and(|e| e.contains(error)), "{cambio}: {r:?}");
-        }
-        assert!(n(con(base, json!({"mes": 3.5}))).unwrap_err().contains("no es la esperada"));
-    }
-
+    /// Una factura tuya (su emisor eres tú), como la saca el modelo.
     fn factura() -> Value {
-        json!({"cliente": "Cliente Inventado SL", "cliente_nif": "B11111111", "cliente_pais": "ES", "emisor_nif": "12345678-Z", "numero": "2026-007",
-               "fecha": "2026-10-05", "concepto": "Desarrollo web", "moneda": "EUR", "base": 1000.0, "iva_tipo": 21.0, "iva_cuota": 210.0,
-               "retencion_tipo": 15.0, "retencion_cuota": 150.0, "total": 1060.0, "cobrado": false})
+        con(
+            tique(),
+            json!({"numero": "2026-007", "fecha": "2026-10-05", "proveedor": "Yo Mismo", "proveedor_nif": "12345678-Z",
+                   "cliente_nombre": "Cliente Inventado SL", "cliente_nif": "B11111111", "concepto": "Desarrollo web",
+                   "iva": [{"tipo": 21.0, "base": 1000.0, "cuota": 210.0}], "retencion": {"tipo": 15.0, "importe": 150.0}, "total": 1060.0}),
+        )
     }
 
-    /// Tu factura con número: emitida, con su número, IVA y retención. El aviso de pago de un cliente de fuera: en
-    /// borrador, sin IVA, «fuera de la UE» y cobrada.
+    /// Tu factura con número: emitida, con su número, IVA y retención. Con tu NIF vacío (sin perfil), un gasto. Sin
+    /// número, en borrador. Sin IVA, el país del cliente sale de su NIF; si no se sabe, no se apunta.
     #[test]
     fn ingresos() {
-        let e = i(factura()).unwrap();
+        let e = g(factura()).unwrap();
         let f = factura_de(&e);
-        assert_eq!((f.estado.as_str(), f.numero.as_str(), f.operacion.as_str(), f.retencion.v()), ("emitida", "2026-007", "nacional", 15.0));
+        assert_eq!((f.estado.as_str(), f.numero.as_str(), f.operacion.as_str(), f.retencion.v(), f.cliente.pais.as_str()), ("emitida", "2026-007", "nacional", 15.0, "ES"));
         let t = crate::dominio::factura::totales_factura(f);
         assert_eq!((t.base, t.cuota, t.retencion, t.total), (1000.0, 210.0, 150.0, 1060.0));
+        assert!(f.cobrada.is_none());
+        // Sin tu NIF no se sabe si es tuya: es un gasto (como cualquier factura que recibes).
+        assert!(matches!(de_recibo(&leido(factura()), "", HOY).unwrap().apunte, Apunte::Gasto(_)));
         // Total sin restar la retención: también vale.
-        assert!(i(con(factura(), json!({"total": 1210.0}))).is_ok());
-        let aviso = json!({"cliente": "Inventada Inc", "cliente_nif": "", "cliente_pais": "US", "emisor_nif": "", "numero": "", "moneda": "USD",
-                           "iva_tipo": 0.0, "iva_cuota": 0.0, "retencion_tipo": 0.0, "retencion_cuota": 0.0, "total": 1000.0, "cobrado": true});
-        let e = i(con(factura(), aviso)).unwrap();
-        let f = factura_de(&e);
-        assert_eq!((f.estado.as_str(), f.numero.as_str(), f.operacion.as_str(), f.cobrada.as_deref()), ("borrador", "", "extra", Some("2026-10-05")));
-        assert!(e.avisos.iter().any(|a| a.contains("borrador")));
-        assert_eq!(e.moneda, Some(("USD".into(), 1000.0)));
-        // Sin IVA a una empresa de la UE.
-        let e = i(con(factura(), json!({"cliente_pais": "FR", "iva_tipo": 0.0, "iva_cuota": 0.0, "retencion_tipo": 0.0, "retencion_cuota": 0.0, "total": 1000.0}))).unwrap();
-        assert_eq!(factura_de(&e).operacion, "ue");
-        // De otro NIF (no la emites tú): borrador.
-        let e = i(con(factura(), json!({"emisor_nif": "B99999999"}))).unwrap();
+        assert!(g(con(factura(), json!({"total": 1210.0}))).is_ok());
+        // Sin número: borrador.
+        let e = g(con(factura(), json!({"numero": null}))).unwrap();
         assert_eq!(factura_de(&e).estado, "borrador");
+        assert!(e.avisos.iter().any(|a| a.contains("borrador")));
+        // Dos tipos de IVA: dos líneas.
+        let e = g(con(factura(), json!({"iva": [{"tipo": 21.0, "base": 1000.0, "cuota": 210.0}, {"tipo": 10.0, "base": 100.0, "cuota": 10.0}], "retencion": null, "total": 1320.0}))).unwrap();
+        assert_eq!(factura_de(&e).lineas.len(), 2);
+        // Sin IVA a una empresa de la UE (su NIF lo dice), en dólares.
+        let sin_iva = json!({"iva": [], "retencion": null, "total": 1000.0, "cliente_nif": "FR12345678901", "moneda": "USD"});
+        let e = g(con(factura(), sin_iva.clone())).unwrap();
+        let f = factura_de(&e);
+        assert_eq!((f.operacion.as_str(), f.cliente.pais.as_str()), ("ue", "FR"));
+        assert_eq!(crate::dominio::factura::totales_factura(f).base, 1000.0);
+        assert_eq!(e.moneda, Some(("USD".into(), 1000.0)));
+        // Sin IVA a un cliente de España: exenta, y se dice. Sin saber de dónde es: no se apunta.
+        let e = g(con(con(factura(), sin_iva.clone()), json!({"cliente_nif": "B11111111"}))).unwrap();
+        assert_eq!(factura_de(&e).operacion, "exenta");
+        for leido in ["ES", "DE"] {
+            let r = g(con(con(factura(), sin_iva.clone()), json!({"cliente_nif": "123-456-789", "cliente_pais": leido})));
+            assert!(r.unwrap_err().contains("no se sabe qué operación"), "{leido}");
+        }
+        // De fuera de la UE, por su dirección: «fuera de la UE», y se dice.
+        let e = g(con(con(factura(), sin_iva), json!({"cliente_nif": null, "cliente_pais": "US"}))).unwrap();
+        let f = factura_de(&e);
+        assert_eq!((f.operacion.as_str(), f.cliente.pais.as_str(), f.lineas.len()), ("extra", "US", 1));
+        assert!(e.avisos.iter().any(|a| a.contains("fuera de la UE (US)")), "{:?}", e.avisos);
+        // Tu NIF con un país delante que no es: sigue siendo tuya.
+        assert!(matches!(g(con(factura(), json!({"proveedor_nif": "PT12345678Z"}))).unwrap().apunte, Apunte::Ingreso(_)));
         for (cambio, error) in [
-            (json!({"iva_cuota": 100.0}), "varios tipos"),
-            (json!({"retencion_tipo": 19.0, "retencion_cuota": 190.0}), "profesional"),
-            (json!({"retencion_cuota": 100.0}), "no es"),
+            (json!({"iva": [{"tipo": 21.0, "base": 1000.0, "cuota": 100.0}], "total": 950.0}), "no es"),
+            (json!({"retencion": {"tipo": 19.0, "importe": 190.0}, "total": 1020.0}), "profesional"),
+            (json!({"retencion": {"tipo": 15.0, "importe": 100.0}, "total": 1110.0}), "no es"),
             (json!({"total": 999.0}), "no da el total"),
-            (json!({"cliente": ""}), "cliente"),
-            (json!({"base": 0.0, "iva_cuota": 0.0, "retencion_cuota": 0.0, "total": 0.0}), "0"),
+            (json!({"cliente_nombre": ""}), "cliente"),
         ] {
-            let r = i(con(factura(), cambio.clone()));
+            let r = g(con(factura(), cambio.clone()));
             assert!(r.as_ref().is_err_and(|e| e.contains(error)), "{cambio}: {r:?}");
         }
+    }
+
+    #[test]
+    fn el_pais_de_un_nif() {
+        assert_eq!(pais_de_nif("B11111111"), "ES");
+        assert_eq!(pais_de_nif("ES-12345678Z"), "ES");
+        assert_eq!(pais_de_nif("X1234567L"), "ES");
+        assert_eq!(pais_de_nif("FR12345678901"), "FR");
+        assert_eq!(pais_de_nif("EL123456789"), "EL");
+        assert_eq!(pais_de_nif("GR123456789"), "EL");
+        assert_eq!(pais_de_nif("123-456-789"), "");
+        assert_eq!(pais_de_nif("US"), "");
+        assert_eq!(pais_de_nif(""), "");
     }
 
     /// En dólares: con los euros de verdad, todo en proporción; sin ellos, no se puede guardar.
     #[test]
     fn otra_moneda() {
-        let mut e = g(con(tique(), json!({"proveedor_pais": "US", "moneda": "USD", "base": 20.0, "iva_cuota": 4.2, "total": 24.2}))).unwrap();
+        let mut e = g(con(tique(), json!({"proveedor_pais": "US", "moneda": "USD", "iva": [{"tipo": 21.0, "base": 20.0, "cuota": 4.2}], "total": 24.2}))).unwrap();
         assert!(e.en_euros(0.0).is_err());
         e.en_euros(20.7).unwrap();
         let x = gasto_de(&e);
         assert_eq!((x.base.v(), x.cuota.0), (17.11, Some(3.59)));
         assert!(x.notas.contains("USD") && e.moneda.is_none());
-        let mut e = i(con(factura(), json!({"moneda": "USD", "cliente_pais": "US", "iva_tipo": 0.0, "iva_cuota": 0.0, "retencion_tipo": 0.0, "retencion_cuota": 0.0, "total": 1000.0}))).unwrap();
+        // Dos tipos: cada uno en proporción y lo del redondeo, en el último; suman los euros.
+        let mut e = g(con(tique(), json!({"moneda": "USD", "iva": [{"tipo": 21.0, "base": 10.0, "cuota": 2.1}, {"tipo": 10.0, "base": 10.0, "cuota": 1.0}], "total": 23.1}))).unwrap();
+        e.en_euros(20.0).unwrap();
+        let suma: f64 = gastos_de(&e).iter().map(|x| x.base.v() + x.cuota.0.unwrap()).sum();
+        assert!((suma - 20.0).abs() < 0.001, "{suma}");
+        let mut e = g(con(factura(), json!({"moneda": "USD", "cliente_nif": "FR12345678901", "iva": [], "retencion": null, "total": 1000.0}))).unwrap();
         e.en_euros(900.0).unwrap();
         assert_eq!(crate::dominio::factura::totales_factura(factura_de(&e)).total, 900.0);
     }
@@ -779,21 +936,15 @@ mod tests {
         assert_eq!(d.gastos[0].doc, "tique-abc.pdf");
         assert!(repetido(&d, &gasto).unwrap().contains("Ya tienes este gasto"));
         // Otro tique del mismo proveedor y día, con otro importe y sin número: no es el mismo.
-        assert!(repetido(&d, &g(con(tique(), json!({"numero": "", "base": 50.0, "iva_cuota": 10.5, "total": 60.5}))).unwrap()).is_none());
-        let fac = i(factura()).unwrap();
+        assert!(repetido(&d, &g(con(tique(), json!({"numero": null, "iva": [{"tipo": 21.0, "base": 50.0, "cuota": 10.5}], "total": 60.5}))).unwrap()).is_none());
+        let fac = g(factura()).unwrap();
         assert_eq!(guardar(&mut d, fac.clone(), String::new()), "Autónomo › Facturas");
         assert_eq!((d.facturas[0].cliente.id.as_str(), d.facturas[0].cliente.email.as_str()), ("c1", "a@b.es"));
         assert_eq!(d.clientes.len(), 1);
         assert!(repetido(&d, &fac).is_some());
         // El mismo número de otro año (una serie que empieza cada año) no es la misma; del mismo año, sí.
-        let el_dia = |fecha: &str| i(con(factura(), json!({"fecha": fecha}))).unwrap();
+        let el_dia = |fecha: &str| g(con(factura(), json!({"fecha": fecha}))).unwrap();
         assert!(repetido(&d, &el_dia("2025-10-05")).is_none());
         assert!(repetido(&d, &el_dia("2026-03-01")).is_some());
-        let nom = n(json!({"empresa": "Empresa Inventada SL", "anio": 2025, "mes": 4, "total_devengado": 3000.0, "en_especie": 0.0, "irpf": 450.0, "seguridad_social": 195.0, "total_a_deducir": 645.0, "liquido": 2355.0})).unwrap();
-        assert_eq!(guardar(&mut d, nom.clone(), "n.pdf".into()), "Empleo › Nóminas");
-        assert!(repetido(&d, &nom).unwrap().contains("abril de 2025") || repetido(&d, &nom).unwrap().contains("abril"));
-        // Otra nómina del mismo mes y empresa (la de en especie): no es la misma.
-        let especie = n(json!({"empresa": "Empresa Inventada SL", "anio": 2025, "mes": 4, "total_devengado": 1000.0, "en_especie": 1000.0, "irpf": 380.0, "seguridad_social": 2.0, "total_a_deducir": 1382.0, "liquido": -382.0})).unwrap();
-        assert!(repetido(&d, &especie).is_none());
     }
 }

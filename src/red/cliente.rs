@@ -1,8 +1,7 @@
 //! Un navegador mínimo para hablar con Hacienda y la Seguridad Social (y, solo si activas su conector, con tu
 //! bróker): identifica con el certificado en la conexión TLS, guarda las cookies de la sesión y sigue las
-//! redirecciones a mano, solo dentro de los dominios permitidos (nunca se manda nada a otro sitio). Hay otro,
-//! Anthropic (`DOMINIOS_ANTHROPIC`), solo si la persona activa que Claude clasifique los documentos que arrastra
-//! (ver `clasificar`); si no, no se usa.
+//! redirecciones a mano, solo dentro de los dominios permitidos (nunca se manda nada a otro sitio). (El modelo que
+//! lee los recibos se baja aparte, sin datos tuyos: ver `lector::descarga`.)
 use super::certificado::Certificado;
 use std::time::Duration;
 
@@ -16,8 +15,6 @@ const MAX_CUERPO: u64 = 30 * 1024 * 1024;
 pub const DOMINIOS_AEAT: &[&str] = &["agenciatributaria.gob.es", "agenciatributaria.es", "aeat.es"];
 /// La Seguridad Social.
 pub const DOMINIOS_TGSS: &[&str] = &["seg-social.es", "seg-social.gob.es"];
-/// La API de Claude: solo con la clasificación de documentos activada (`PANEL_CLASIFICAR=api`).
-pub const DOMINIOS_ANTHROPIC: &[&str] = &["api.anthropic.com"];
 /// DEGIRO: solo su web (la de su plataforma, la misma que usa tu navegador). Solo lo usa su conector
 /// (`brokers::degiro`), y solo si lo has activado (`brokers::traer`).
 pub const DOMINIOS_DEGIRO: &[&str] = &["trader.degiro.nl"];
@@ -56,8 +53,7 @@ pub enum Cuerpo<'a> {
 pub struct Cliente {
     agente: ureq::Agent,
     dominios: &'static [&'static str],
-    /// Cabeceras que van en todas las peticiones, además de las de siempre (la clave de la API de Claude y su
-    /// versión; el `Origin` de DEGIRO).
+    /// Cabeceras que van en todas las peticiones, además de las de siempre (el `Origin` de DEGIRO).
     cabeceras: Vec<(&'static str, String)>,
 }
 
@@ -258,9 +254,6 @@ mod tests {
         assert!(!c.permitida("http://portal.seg-social.gob.es/wps"));
         assert!(!c.permitida("https://seg-social.es.malo.com/"));
         assert!(!c.permitida("https://www1.agenciatributaria.gob.es/"));
-        let c = Cliente::new(None, DOMINIOS_ANTHROPIC);
-        assert!(c.permitida("https://api.anthropic.com/v1/messages"));
-        assert!(!c.permitida("https://anthropic.com.malo.es/v1/messages"));
         // DEGIRO: solo su plataforma, ni otro subdominio suyo.
         let d = Cliente::new(None, DOMINIOS_DEGIRO);
         assert!(d.permitida("https://trader.degiro.nl/login/secure/login"));

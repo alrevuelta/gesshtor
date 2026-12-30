@@ -1,19 +1,19 @@
-//! Los documentos que se arrastran al terminal (el terminal pega sus rutas): Claude Haiku los clasifica en segundo
-//! plano (ver `clasificar`). Mientras, la ventana «Leyendo tus documentos» enseña la tanda, cada uno con cómo va,
-//! por dónde va y un minijuego para la espera (`juego`). Con Esc se oculta: se sigue leyendo (abajo se ve por dónde
-//! va) y, al acabar, vuelve a salir. Con Enter, uno a uno, la app enseña lo que ha entendido para guardarlo donde va
-//! (Enter) o descartarlo (Esc); con «o» se abre el original. Lo que no se ha podido clasificar, lo que ya estaba y un
-//! borrador de un año cerrado también se enseñan, con el motivo. Los gastos y las facturas ya emitidas de un año
-//! cerrado sí entran: para comparar lo que tienes con lo que presentaste. Si la función está apagada, se dice cómo
-//! encenderla.
+//! Los recibos que se arrastran al terminal (el terminal pega sus rutas): los lee el modelo, en el propio ordenador,
+//! en segundo plano (ver `clasificar`; el modelo se baja una vez, al abrir la app: abajo se ve cuánto lleva).
+//! Mientras, la ventana «Leyendo tus documentos» enseña la tanda, cada uno con cómo va, por dónde va y un minijuego
+//! para la espera (`juego`). Con Esc se oculta: se sigue leyendo (abajo se ve por dónde va) y, al acabar, vuelve a
+//! salir. Con Enter, uno a uno, la app enseña lo que ha entendido para guardarlo donde va (Enter) o descartarlo (Esc);
+//! con «o» se abre el original. Lo que no se ha podido leer, lo que ya estaba y un borrador de un año cerrado también
+//! se enseñan, con el motivo. Los gastos y las facturas ya emitidas de un año cerrado sí entran: para comparar lo que
+//! tienes con lo que presentaste.
 use super::fallos::partir;
 use super::gestor::Mesa;
 use super::juego::{self, Juego};
 use super::widgets::{atajo, barra, centrado, tema, ventana, Entrada};
 use super::{cortar, Ctx};
-use crate::clasificar::{self, Apunte, Entendido, Fichero, Leido, Modo};
-use crate::dominio::fmt::{self, eur, fecha_corta, nombre_mes, pct};
-use crate::dominio::gasto::gasto_calc;
+use crate::clasificar::{self, Apunte, Entendido, Fichero, Leido, Trabajo, SIN_BAJAR};
+use crate::dominio::fmt::{self, eur, fecha_corta, pct};
+use crate::dominio::gasto::{gasto_calc, GastoCalc};
 use crate::dominio::factura::{nombre_operacion, totales_factura};
 use crate::informe;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -24,7 +24,9 @@ use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Un documento esperando a que digas qué hacer: lo entendido o por qué no. `fila`: la suya en la lista.
@@ -35,7 +37,7 @@ struct Pendiente {
 }
 
 /// Un documento de la tanda: su nombre, de dónde salió (para abrirlo con «o»), su huella (para reconocerlo cuando
-/// Claude acaba) y cómo va.
+/// acaba de leerse) y cómo va.
 struct Fila {
     nombre: String,
     ruta: Option<PathBuf>,
@@ -44,12 +46,12 @@ struct Fila {
 }
 
 enum Estado {
-    /// Claude lo está leyendo.
+    /// Se está leyendo.
     Leyendo,
     /// Leído y en la cola: cómo ha ido lo dice su `Pendiente`. Se mira al pintar (guardar otro igual lo hace
     /// repetido).
     EnCola,
-    /// Ya se sabe: no ha ido a Claude (no se puede leer, ya estaba, va repetido) o ya se ha revisado.
+    /// Ya se sabe: no ha ido al lector (no se puede leer, ya estaba, va repetido) o ya se ha revisado.
     Hecho(Signo, String),
 }
 
@@ -86,11 +88,14 @@ const RUEDA: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 const PASO_RUEDA: Duration = Duration::from_millis(80);
 
 pub struct Documentos {
-    /// Cómo se pregunta a Claude (de `PANEL_CLASIFICAR`), o cómo encenderlo.
-    pub modo: Result<Modo, String>,
+    /// Lo que se manda a leer al hilo del lector (`clasificar::lector_en_marcha`), en cuanto se pone en marcha
+    /// (`preparar`).
+    trabajos: Option<Sender<Trabajo>>,
+    /// Cuánto lleva bajado el modelo (en %), mientras se baja; si no, `SIN_BAJAR`.
+    bajado: Arc<AtomicU8>,
     tx: Sender<Leido>,
     rx: Receiver<Leido>,
-    /// Las huellas de los que se están clasificando (para no mandar dos veces el mismo).
+    /// Las huellas de los que se están leyendo (para no mandar dos veces el mismo).
     en_marcha: Vec<String>,
     cola: VecDeque<Pendiente>,
     /// Todos los de la tanda, en el orden en que se pegaron.
@@ -99,7 +104,7 @@ pub struct Documentos {
     /// Los euros de un documento en otra moneda, y lo que está mal de lo escrito.
     euros: Entrada,
     error: Option<String>,
-    /// Desde que empezó la tanda: cuántos van y dónde ha ido cada uno guardado; descartados y sin clasificar.
+    /// Desde que empezó la tanda: cuántos van y dónde ha ido cada uno guardado; descartados y sin leer.
     vistos: usize,
     /// Dónde ha ido cada uno guardado, y de qué año es.
     guardados: Vec<(&'static str, i32)>,
@@ -111,9 +116,12 @@ pub struct Documentos {
     /// El paso de la ruedecita, contado desde `creado` (lo pone `animar`).
     creado: Instant,
     fotograma: usize,
-    /// Cuándo se soltaron los últimos que han ido a Claude, y cuántos eran: para la mesa del gestor (`mesa`).
+    /// Cuándo se soltaron los últimos que han ido al lector, y cuántos eran: para la mesa del gestor (`mesa`).
     soltado: Option<(Instant, usize)>,
 }
+
+/// Lo que ocupa el modelo, en MB (para decirlo mientras se baja).
+const MB: u64 = (crate::lector::descarga::MODELO.bytes + 500_000) / 1_000_000;
 
 /// Lo que la mesa del gestor dice «¡recibido!» al soltar, antes de ponerse a leer.
 const RECIBIDO: Duration = Duration::from_millis(1500);
@@ -131,7 +139,8 @@ impl Default for Documentos {
         // La semilla del juego, de la hora: cada vez, otros obstáculos.
         let semilla = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         Documentos {
-            modo: clasificar::modo(),
+            trabajos: None,
+            bajado: Arc::new(AtomicU8::new(SIN_BAJAR)),
             tx,
             rx,
             en_marcha: Vec::new(),
@@ -169,25 +178,44 @@ impl Documentos {
         self.vista == Vista::Revisando && !self.cola.is_empty()
     }
 
-    /// ¿Se está clasificando alguno?
+    /// ¿Se está leyendo alguno?
     pub fn ocupado(&self) -> bool {
         !self.en_marcha.is_empty()
     }
 
-    /// Por dónde va, para la barra de abajo.
+    /// Cuánto lleva bajado el modelo (en %), si se está bajando.
+    pub fn bajando(&self) -> Option<u8> {
+        Some(self.bajado.load(Ordering::Relaxed)).filter(|p| *p != SIN_BAJAR)
+    }
+
+    /// Por dónde va, para la barra de abajo: lo que lleva bajado el modelo (la primera vez) y lo que se está leyendo.
     pub fn progreso(&self) -> Option<String> {
         let faltan = self.en_marcha.len();
         let total = self.lista.len().max(faltan);
-        match (faltan, total) {
+        let leyendo = match (faltan, total) {
             (0, _) => None,
-            (1, 1) => Some("Claude está leyendo un documento…".into()),
-            _ => Some(format!("Claude está leyendo tus documentos: {} de {total} leídos…", total - faltan)),
+            (1, 1) => Some("Leyendo el documento…".to_string()),
+            _ => Some(format!("Leyendo tus documentos: {} de {total} leídos…", total - faltan)),
+        };
+        match (self.bajando(), leyendo) {
+            (Some(p), None) => Some(format!("Bajando el modelo que lee los recibos ({MB} MB, solo esta vez): {p} %")),
+            (Some(p), Some(_)) => Some(format!("Bajando el modelo que lee los recibos ({MB} MB, solo esta vez): {p} %. Luego se leen tus documentos.")),
+            (None, l) => l,
         }
     }
 
+    /// Pone en marcha el hilo que lee los recibos: baja el modelo ya, si no está (lo llama la app al abrirse), y lee
+    /// lo que se le mande. En las pruebas no se llama: lo que contesta lo manda la prueba (ver `llega`).
+    pub fn preparar(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let (salida, bajado) = (self.tx.clone(), self.bajado.clone());
+        std::thread::spawn(move || clasificar::lector_en_marcha(rx, salida, bajado));
+        self.trabajos = Some(tx);
+    }
+
     /// Cómo está la mesa del gestor `ahora`: recién soltados (un momento, `RECIBIDO`), leyéndose o, leídos todos,
-    /// ordenados en carpetas mientras se revisan. Sin tanda (o cuando no ha ido nada a Claude: apagada, nada que
-    /// leer), esperando; al revisar el último, vuelve a esperar. Si Claude no ha entendido ninguno, no dice «ordenado».
+    /// ordenados en carpetas mientras se revisan. Sin tanda (o cuando no ha ido nada al lector: nada que leer),
+    /// esperando; al revisar el último, vuelve a esperar. Si no se ha entendido ninguno, no dice «ordenado».
     pub fn mesa(&self, ahora: Instant) -> Mesa {
         let Some((cuando, n)) = self.soltado else { return Mesa::Reposo };
         if self.lista.is_empty() {
@@ -205,7 +233,7 @@ impl Documentos {
             .cola
             .iter()
             .filter_map(|p| p.resultado.as_ref().ok())
-            .map(|e| if matches!(e.apunte, Apunte::Nomina(_)) { tema::EMPLEO } else { tema::AUTONOMO })
+            .map(|_| tema::AUTONOMO)
             .collect();
         if carpetas.is_empty() {
             return Mesa::Reposo;
@@ -232,20 +260,6 @@ impl Documentos {
         }
         let nombre_de = |r: &Path| r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         self.aparecio = Some(Instant::now());
-        let modo = match self.modo.clone() {
-            Ok(m) => m,
-            Err(e) => {
-                // Apagada (o mal encendida): se dice en la ventana, que se lee mejor que abajo.
-                let nombre = match rutas.as_slice() {
-                    [r] => nombre_de(r),
-                    v => format!("{} documentos", v.len()),
-                };
-                self.cola.push_back(Pendiente { fila: self.lista.len(), fichero: None, resultado: Err(e.clone()) });
-                self.lista.push(Fila { nombre, ruta: None, huella: None, estado: Estado::Hecho(Signo::Mal, e) });
-                self.vista = Vista::Revisando;
-                return;
-            }
-        };
         self.vista = Vista::Leyendo;
         let mut ficheros = Vec::new();
         for r in &rutas {
@@ -277,22 +291,24 @@ impl Documentos {
         }
         let n = ficheros.len();
         self.soltado = Some((Instant::now(), rutas.len()));
-        ctx.info(if n == 1 { "Claude está leyendo el documento…".to_string() } else { format!("Claude está leyendo {n} documentos…") });
-        // En las pruebas no se pregunta a Claude: lo que contesta lo manda la prueba (ver `llega`).
+        ctx.info(if n == 1 { "Leyendo el documento…".to_string() } else { format!("Leyendo {n} documentos…") });
+        // En las pruebas no se lee nada: lo que sale lo manda la prueba (ver `llega`).
         if cfg!(test) {
             return;
         }
-        let (tx, nif, hoy) = (self.tx.clone(), ctx.datos.perfil.nif.clone(), fmt::hoy());
-        std::thread::spawn(move || {
-            for f in ficheros {
-                if tx.send(clasificar::clasificar(&modo, f, &nif, &hoy)).is_err() {
-                    break;
-                }
-            }
-        });
+        if self.trabajos.is_none() {
+            self.preparar();
+        }
+        let (nif, hoy) = (ctx.datos.perfil.nif.clone(), fmt::hoy());
+        for f in ficheros {
+            let Some(Err(mpsc::SendError((f, ..)))) = self.trabajos.as_ref().map(|t| t.send((f, nif.clone(), hoy.clone()))) else { continue };
+            // El hilo del lector se ha parado (no debería): este, como no leído, y la próxima vez, otro hilo.
+            self.trabajos = None;
+            let _ = self.tx.send(Leido { fichero: f, resultado: Err("El lector se ha parado: vuelve a arrastrarlo.".into()) });
+        }
     }
 
-    /// Uno que no va a Claude (no se puede leer, ya está o va repetido): a la lista, ya hecho, y a la cola con su
+    /// Uno que no va al lector (no se puede leer, ya está o va repetido): a la lista, ya hecho, y a la cola con su
     /// motivo.
     fn sin_leer(&mut self, nombre: String, ruta: &Path, (signo, corto): (Signo, String), motivo: String) {
         self.cola.push_back(Pendiente { fila: self.lista.len(), fichero: None, resultado: Err(motivo) });
@@ -336,14 +352,9 @@ impl Documentos {
         cambio
     }
 
-    /// El año de un gasto o una factura, si está cerrado (el de una nómina no cuenta: van en cualquiera).
+    /// El año de un gasto o una factura, si está cerrado.
     fn anio_cerrado(e: &Entendido, ctx: &Ctx) -> Option<i32> {
-        let fecha = match &e.apunte {
-            Apunte::Gasto(g) => &g.fecha,
-            Apunte::Ingreso(f) => &f.fecha,
-            Apunte::Nomina(_) => return None,
-        };
-        let anio = fmt::anio_de(fecha);
+        let anio = fmt::anio_de(fecha_de(e));
         informe::autonomo::cerrado(&ctx.datos, anio).then_some(anio)
     }
 
@@ -362,7 +373,7 @@ impl Documentos {
         Self::borrador_cerrado(e, ctx).map(|anio| format!("Es de {anio}, un año cerrado, y quedaría en borrador: ahí ya no se emite. Solo entran las facturas que ya emitiste (con tu NIF y su número)."))
     }
 
-    /// Lo que ha contestado Claude, para la lista: entendido (en corto), repetido, un borrador de un año cerrado o por
+    /// Lo que se ha leído, para la lista: entendido (en corto), repetido, un borrador de un año cerrado o por
     /// qué no.
     fn en_corto(r: &Result<Entendido, String>, ctx: &Ctx) -> (Signo, String) {
         match r {
@@ -460,11 +471,7 @@ impl Documentos {
             (None, _) => String::new(),
         };
         let Some(Pendiente { resultado: Ok(e), .. }) = self.cola.pop_front() else { return Err("No hay nada que guardar.".into()) };
-        let anio = match &e.apunte {
-            Apunte::Nomina(n) => n.anio,
-            Apunte::Gasto(g) => fmt::anio_de(&g.fecha),
-            Apunte::Ingreso(f) => fmt::anio_de(&f.fecha),
-        };
+        let anio = fmt::anio_de(fecha_de(&e));
         let sitio = clasificar::guardar(&mut ctx.datos, e, doc);
         ctx.guardar();
         Ok((sitio, anio))
@@ -656,9 +663,9 @@ impl Documentos {
             }
             Ok(e) => {
                 let (que, donde) = match &e.apunte {
-                    Apunte::Nomina(_) => ("una nómina", "Empleo › Nóminas"),
+                    Apunte::Gasto(g) if g.len() > 1 => ("un gasto con varios tipos de IVA", "Autónomo › Gastos"),
                     Apunte::Gasto(_) => ("un gasto", "Autónomo › Gastos"),
-                    Apunte::Ingreso(_) => ("un ingreso", "Autónomo › Facturas"),
+                    Apunte::Ingreso(_) => ("una factura tuya", "Autónomo › Facturas"),
                 };
                 t.push(Line::from(vec![Span::raw("Es "), Span::styled(que, negrita), Span::styled(format!(" ({})", e.que), gris)]));
                 t.push(Line::from(vec![Span::raw("Va a "), Span::styled(donde, negrita.fg(tema::acento())), Span::raw(", así:")]));
@@ -666,7 +673,6 @@ impl Documentos {
                 let m = e.moneda.as_ref().map(|(m, _)| m.as_str());
                 // La cifra que cuenta (lo pagado, el total, el bruto), en negrita.
                 let principal = match &e.apunte {
-                    Apunte::Nomina(_) => "Bruto",
                     Apunte::Gasto(_) => "Pagado",
                     Apunte::Ingreso(_) => "Total",
                 };
@@ -747,20 +753,31 @@ fn sin_punto(s: &str) -> String {
     s.trim().trim_end_matches('.').to_string()
 }
 
-/// Lo entendido en corto, para la lista: «gasto · Repsol · 42,10 €», «nómina de octubre · Empresa», «factura
-/// emitida · Cliente · 1.210,00 €». El importe, en su moneda si no es el euro.
+/// La fecha de lo entendido (la del documento).
+fn fecha_de(e: &Entendido) -> &str {
+    match &e.apunte {
+        Apunte::Gasto(g) => g.first().map_or("", |g| g.fecha.as_str()),
+        Apunte::Ingreso(f) => &f.fecha,
+    }
+}
+
+/// Lo que cuentan, juntos, los gastos de un documento (uno por tipo de IVA): la base, lo que te deduces y lo pagado;
+/// y cada uno, por si hay que decir sus tipos.
+fn calculo(g: &[crate::dominio::Gasto], ctx: &Ctx) -> (f64, f64, f64, Vec<GastoCalc>) {
+    let v: Vec<GastoCalc> = g.iter().map(|g| gasto_calc(g, &ctx.datos)).collect();
+    let suma = |f: fn(&GastoCalc) -> f64| fmt::r2(v.iter().map(f).sum());
+    (suma(|c| c.base), suma(|c| c.iva_ded), suma(|c| c.pagado), v)
+}
+
+/// Lo entendido en corto, para la lista: «gasto · Repsol · 42,10 €», «factura emitida · Cliente · 1.210,00 €». El
+/// importe, en su moneda si no es el euro.
 fn resumen(e: &Entendido, ctx: &Ctx) -> String {
     let importe = |x: f64| match &e.moneda {
         Some((m, total)) => format!("{} {m}", fmt::num(*total)),
         None => eur(x),
     };
     let partes: Vec<String> = match &e.apunte {
-        Apunte::Gasto(g) => vec!["gasto".into(), g.proveedor.clone(), importe(gasto_calc(g, &ctx.datos).pagado)],
-        Apunte::Nomina(n) => {
-            let mes = fmt::MESES.get((n.mes as usize).wrapping_sub(1)).unwrap_or(&"?");
-            let anio = if n.anio == fmt::anio_actual() { String::new() } else { format!(" de {}", n.anio) };
-            vec![format!("nómina de {mes}{anio}"), n.empresa.clone()]
-        }
+        Apunte::Gasto(g) => vec!["gasto".into(), g.first().map(|g| g.proveedor.clone()).unwrap_or_default(), importe(calculo(g, ctx).2)],
         Apunte::Ingreso(f) => vec![if f.emitida() { "factura emitida" } else { "factura en borrador" }.into(), f.cliente.nombre.clone(), importe(totales_factura(f).total)],
     };
     partes.into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join(" · ")
@@ -797,29 +814,29 @@ fn campos(e: &Entendido, moneda: Option<&str>, ctx: &Ctx) -> Vec<(&'static str, 
     };
     let con_nif = |nombre: &str, nif: &str| if nif.is_empty() { nombre.to_string() } else { format!("{nombre} ({nif})") };
     match &e.apunte {
-        Apunte::Nomina(n) => vec![
-            ("Empresa", n.empresa.clone()),
-            ("Mes", nombre_mes(&format!("{}-{:02}", n.anio, n.mes))),
-            ("Bruto", eur(n.dinerario)),
-            ("En especie", eur(n.especie)),
-            ("IRPF", eur(n.retenciones)),
-            ("Seg. Social", eur(n.ss)),
-        ],
-        Apunte::Gasto(g) => {
-            let c = gasto_calc(g, &ctx.datos);
-            let iva = match c.origen.as_str() {
-                "es" => format!("{} al {} · te deduces {}", dinero(c.cuota), pct(c.tipo), dinero(c.iva_ded)),
-                "ue" | "extra" => format!("lo autoliquidas tú al {} ({}), y te lo deduces", pct(c.tipo), dinero(c.cuota)),
-                _ => "sin IVA".into(),
+        Apunte::Gasto(gs) => {
+            let Some(g) = gs.first() else { return Vec::new() };
+            let (base, iva_ded, pagado, v) = calculo(gs, ctx);
+            let iva = match v.as_slice() {
+                [c] => match c.origen.as_str() {
+                    "es" => format!("{} al {} · te deduces {}", dinero(c.cuota), pct(c.tipo), dinero(c.iva_ded)),
+                    "ue" | "extra" => format!("lo autoliquidas tú al {} ({}), y te lo deduces", pct(c.tipo), dinero(c.cuota)),
+                    _ => "sin IVA".into(),
+                },
+                // Varios tipos: cada uno con su cuota («21,00 € al 21 % + 5,00 € al 10 % + sin IVA»).
+                v => {
+                    let partes: Vec<String> = v.iter().map(|c| if c.origen == "sin" { format!("{} sin IVA", dinero(c.base)) } else { format!("{} al {}", dinero(c.cuota), pct(c.tipo)) }).collect();
+                    format!("{} · te deduces {}", partes.join(" + "), dinero(iva_ded))
+                }
             };
             vec![
                 ("Proveedor", con_nif(&g.proveedor, &g.nif)),
                 ("Fecha", fecha_corta(&g.fecha)),
                 ("Concepto", g.concepto.clone()),
                 ("Categoría", clasificar::categoria(g).to_string()),
-                ("Base", dinero(c.base)),
+                ("Base", dinero(base)),
                 ("IVA", iva),
-                ("Pagado", dinero(c.pagado)),
+                ("Pagado", dinero(pagado)),
             ]
         }
         Apunte::Ingreso(f) => {
@@ -857,9 +874,9 @@ mod tests {
         Fichero { nombre: nombre.into(), tipo: "application/pdf", bytes: b"%PDF inventado".to_vec(), huella: huella.into() }
     }
 
-    /// Como si Claude hubiera terminado con este documento (sin haberlo pegado: sale la lista, ya leída).
+    /// Como si el lector hubiera terminado con este documento (sin haberlo pegado: sale la lista, ya leída).
     fn llega(a: &mut App, nombre: &str, huella: &str, r: Result<Entendido, String>) {
-        a.documentos.tx.send(Leido { fichero: fichero(nombre, huella), resultado: r, coste: 0.001 }).unwrap();
+        a.documentos.tx.send(Leido { fichero: fichero(nombre, huella), resultado: r }).unwrap();
         a.atender();
     }
 
@@ -875,15 +892,14 @@ mod tests {
         (dir, rutas)
     }
 
-    /// Los pega con la función encendida. En las pruebas no se pregunta a Claude: lo que contesta, con `llega_el`.
+    /// Los pega. En las pruebas no se lee nada: lo que sale, con `llega_el`.
     fn pegar(a: &mut App, rutas: &[PathBuf]) {
-        a.documentos.modo = Ok(Modo::Claude);
         a.pegar(&rutas.iter().map(|r| format!("'{}'", r.display())).collect::<Vec<_>>().join(" "));
     }
 
-    /// Como si Claude hubiera terminado con este fichero, ya pegado.
+    /// Como si el lector hubiera terminado con este fichero, ya pegado.
     fn llega_el(a: &mut App, ruta: &Path, r: Result<Entendido, String>) {
-        a.documentos.tx.send(Leido { fichero: clasificar::leer(ruta).unwrap(), resultado: r, coste: 0.001 }).unwrap();
+        a.documentos.tx.send(Leido { fichero: clasificar::leer(ruta).unwrap(), resultado: r }).unwrap();
         a.atender();
     }
 
@@ -894,32 +910,40 @@ mod tests {
 
     fn gasto_de(proveedor: &str, base: f64, fecha: &str) -> Entendido {
         let g = Gasto { id: "g-nuevo".into(), proveedor: proveedor.into(), concepto: "Folios".into(), categoria: "material".into(), origen: "es".into(), base: Num::de(base), iva_tipo: Num::de(21.0), fecha: fecha.into(), ..Default::default() };
-        Entendido { apunte: Apunte::Gasto(g), que: "factura de papelería".into(), moneda: None, avisos: vec!["Un aviso inventado.".into()] }
+        Entendido { apunte: Apunte::Gasto(vec![g]), que: "factura".into(), moneda: None, avisos: vec!["Un aviso inventado.".into()] }
     }
 
     fn gasto(fecha: &str) -> Entendido {
         gasto_de("Papelería Inventada", 100.0, fecha)
     }
 
-    /// Apagada: se dice cómo encenderla; lo que no es un fichero, también se dice.
+    /// Lo que no es un fichero se dice, sin abrir la ventana.
     #[test]
-    fn apagada_se_dice_como_encenderla() {
+    fn lo_que_no_es_un_fichero() {
         let mut a = app();
-        a.documentos.modo = Err(clasificar::COMO_ENCENDER.into());
-        let p = std::env::temp_dir().join(format!("gesshtor-doc-{}.pdf", crate::dominio::uid()));
-        std::fs::write(&p, b"%PDF").unwrap();
-        a.pegar(&p.to_string_lossy());
-        assert!(!a.documentos.ocupado());
-        let pant = pantalla(&mut a, 80, 24);
-        assert!(pant.contains("Claude Code") && pant.contains("ANTHROPIC_API_KEY") && pant.contains("seguir"), "{pant}");
-        assert!(!pant.contains("Leyendo tus documentos") && !pant.contains("o abrir"), "{pant}");
-        teclas(&mut a, "<enter>");
-        assert!(!a.documentos.abierto());
         a.pegar("hola, esto es texto");
         assert!(aviso(&a).contains("no es ningún fichero"), "{}", aviso(&a));
         a.pegar("/no/existe/nada.pdf");
         assert!(aviso(&a).contains("No encuentro"), "{}", aviso(&a));
-        std::fs::remove_file(p).unwrap();
+        assert!(!a.documentos.abierto() && !a.documentos.ocupado());
+    }
+
+    /// Mientras se baja el modelo (la primera vez), abajo se ve cuánto lleva; y si hay documentos esperando, que van
+    /// después.
+    #[test]
+    fn mientras_se_baja_el_modelo() {
+        let mut a = app();
+        assert_eq!(a.documentos.progreso(), None);
+        a.documentos.bajado.store(45, Ordering::Relaxed);
+        assert_eq!(a.documentos.bajando(), Some(45));
+        let p = a.documentos.progreso().unwrap();
+        assert!(p.contains("Bajando el modelo") && p.contains("45 %") && p.contains(" MB") && !p.contains("Luego"), "{p}");
+        let (dir, v) = ficheros(&[("a.pdf", b"%PDF-1.4 a")]);
+        pegar(&mut a, &v);
+        assert!(a.documentos.progreso().unwrap().contains("Luego se leen tus documentos"));
+        a.documentos.bajado.store(SIN_BAJAR, Ordering::Relaxed);
+        assert_eq!(a.documentos.progreso().as_deref(), Some("Leyendo el documento…"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Escribiendo en un formulario, lo pegado se escribe (sin saltos de línea), como siempre.
@@ -934,7 +958,7 @@ mod tests {
         assert!(!a.documentos.abierto());
     }
 
-    /// Al pegar sale la lista: cada uno con su ruedecita mientras se lee y, según acaba Claude, con lo entendido en
+    /// Al pegar sale la lista: cada uno con su ruedecita mientras se lee y, según acaba, con lo entendido en
     /// corto o por qué no; lo que no se puede leer, ya con el motivo. Debajo, por dónde va y el juego. Lo que se pega
     /// con la lista a la vista se suma a la tanda. Leídos todos, lo dice y espera al Enter.
     #[test]
@@ -959,7 +983,7 @@ mod tests {
         assert!(fila(&p, "nota.txt").contains("✗") && fila(&p, "nota.txt").contains("solo se pueden leer PDF y fotos"), "{p}");
         assert!(p.contains("pulsa espacio para jugar mientras se leen") && !p.contains("récord") && p.contains("▁▁▁▁▁▁") && p.contains("Espacio saltar") && p.contains("Esc ocultar"), "{p}");
         // Detrás, nada: ni la pantalla, ni sus pestañas, ni sus teclas, ni el aviso de abajo.
-        assert!(!p.contains("Facturas") && !p.contains("ayuda") && !p.contains("Claude está leyendo"), "{p}");
+        assert!(!p.contains("Facturas") && !p.contains("ayuda") && !p.contains("Leyendo 3 documentos"), "{p}");
         // Lo que no se puede leer ya se puede revisar.
         assert!(p.contains("Enter revisar"), "{p}");
         llega_el(&mut a, &v[0], Ok(gasto(&fmt::hoy())));
@@ -1001,7 +1025,7 @@ mod tests {
         // del gestor dice que los ha recibido).
         teclas(&mut a, "<esc>");
         let ahora = pantalla(&mut a, 120, 36);
-        let fila_aviso = crate::tui::prueba::sin_menu(&ahora).lines().position(|l| l.contains("leyendo"));
+        let fila_aviso = crate::tui::prueba::sin_menu(&ahora).lines().position(|l| l.contains("Leyendo el documento"));
         let sin_avisos = |p: &str| crate::tui::prueba::sin_menu(p).lines().enumerate().filter(|(i, _)| Some(*i) != fila_aviso).map(|(_, l)| l.to_string()).collect::<Vec<_>>();
         assert_eq!(sin_avisos(&antes), sin_avisos(&ahora));
         std::fs::remove_dir_all(dir).unwrap();
@@ -1027,8 +1051,8 @@ mod tests {
         teclas(&mut a, "<esc>");
         assert!(!a.documentos.abierto() && a.documentos.ocupado() && a.espera() == 100);
         let p = pantalla(&mut a, 120, 36);
-        assert!(!p.contains("Leyendo tus documentos") && p.contains("Claude está leyendo"), "{p}");
-        assert_eq!(a.documentos.progreso().as_deref(), Some("Claude está leyendo tus documentos: 1 de 2 leídos…"));
+        assert!(!p.contains("Leyendo tus documentos") && p.contains("Leyendo 2 documentos…"), "{p}");
+        assert_eq!(a.documentos.progreso().as_deref(), Some("Leyendo tus documentos: 1 de 2 leídos…"));
         teclas(&mut a, "2");
         assert_eq!(a.titulo_activa(), "Gastos");
         // (El mismo gasto que el descartado: como no se guardó, no es repetido.)
@@ -1192,22 +1216,13 @@ mod tests {
         assert!(p.contains("Papelería Inventada") && p.contains("Folios"), "{p}");
     }
 
-    /// Una nómina (de un año cerrado) va a Empleo › Nóminas; un documento ya metido no se vuelve a mandar a Claude.
+    /// Un documento ya metido (aquí, en una nómina de las que se apuntaban antes) no se vuelve a leer.
     #[test]
-    fn nomina_anio_cerrado_y_ya_metido() {
+    fn ya_metido_no_se_vuelve_a_leer() {
         let mut a = app();
-        let n = Nomina { id: "n-nueva".into(), anio: PRIMER_ANIO, mes: 2, empresa: "Empresa Inventada".into(), dinerario: 2000.0, retenciones: 300.0, ss: 130.0, ..Default::default() };
-        llega(&mut a, "nomina.pdf", "ffffffffffff", Ok(Entendido { apunte: Apunte::Nomina(n), que: "nómina".into(), moneda: None, avisos: vec![] }));
-        assert!(fila(&pantalla(&mut a, 120, 40), "nomina.pdf").contains(&format!("nómina de febrero de {PRIMER_ANIO} · Empresa Inventada")));
-        teclas(&mut a, "<enter>");
-        assert!(pantalla(&mut a, 120, 40).contains("Empleo › Nóminas"));
-        teclas(&mut a, "<enter>");
-        assert_eq!(a.ctx.datos.nominas.last().map(|n| n.doc.as_str()), Some("nomina-ffffffffffff.pdf"));
-        assert!(aviso(&a).contains(&format!("de {PRIMER_ANIO}: cambia el año con - +")), "{}", aviso(&a));
-        // Con la función encendida, el mismo documento (por su contenido) ya no se manda.
         let (dir, v) = ficheros(&[("la misma nómina.pdf", b"%PDF nomina inventada")]);
         let f = clasificar::leer(&v[0]).unwrap();
-        a.ctx.datos.nominas.last_mut().unwrap().doc = clasificar::nombre_copia(&f);
+        a.ctx.datos.nominas.push(Nomina { id: "n-vieja".into(), anio: PRIMER_ANIO, mes: 2, empresa: "Empresa Inventada".into(), doc: clasificar::nombre_copia(&f), ..Default::default() });
         pegar(&mut a, &v);
         assert!(!a.documentos.ocupado());
         let p = pantalla(&mut a, 120, 40);
@@ -1294,9 +1309,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    fn nomina_de_octubre() -> Entendido {
-        let n = Nomina { id: "n-oct".into(), anio: fmt::anio_actual(), mes: 10, empresa: "Empresa Inventada".into(), dinerario: 2100.0, ..Default::default() };
-        Entendido { apunte: Apunte::Nomina(n), que: "nómina".into(), moneda: None, avisos: vec![] }
+    fn gasolina() -> Entendido {
+        gasto_de("Gasolinera Inventada", 34.79, &fmt::hoy())
     }
 
     /// La mesa del gestor sigue a los documentos: al soltarlos, un momento, «¡recibido!» (con lo que dice el
@@ -1305,7 +1319,7 @@ mod tests {
     #[test]
     fn la_mesa_del_gestor_sigue_a_los_documentos() {
         let mut a = app();
-        let (dir, v) = ficheros(&[("gasto.pdf", b"%PDF gasto"), ("nomina.pdf", b"%PDF nomina"), ("borrosa.jpg", b"foto")]);
+        let (dir, v) = ficheros(&[("gasto.pdf", b"%PDF gasto"), ("gasolina.pdf", b"%PDF gasolina"), ("borrosa.jpg", b"foto")]);
         assert_eq!(a.documentos.mesa(Instant::now()), Mesa::Reposo);
         assert!(pantalla(&mut a, 120, 36).contains("⇣ arrastra aquí"));
         pegar(&mut a, &v);
@@ -1319,13 +1333,13 @@ mod tests {
         assert_eq!(a.documentos.mesa(luego), Mesa::Leyendo { leidos: 1, total: 3 });
         a.documentos.soltado = Some((Instant::now() - RECIBIDO, 3));
         assert!(pantalla(&mut a, 120, 36).contains("leyendo 2 de 3"));
-        llega_el(&mut a, &v[1], Ok(nomina_de_octubre()));
+        llega_el(&mut a, &v[1], Ok(gasolina()));
         llega_el(&mut a, &v[2], Err("No se lee bien.".into()));
         // Leídos: dos carpetas (lo que no se ha entendido, no) y los tres por revisar.
-        assert_eq!(a.documentos.mesa(luego), Mesa::Ordenado { carpetas: vec![tema::AUTONOMO, tema::EMPLEO], por_revisar: 3 });
+        assert_eq!(a.documentos.mesa(luego), Mesa::Ordenado { carpetas: vec![tema::AUTONOMO, tema::AUTONOMO], por_revisar: 3 });
         assert!(pantalla(&mut a, 120, 36).contains("3 por revisar"));
         teclas(&mut a, "<enter><esc>");
-        assert_eq!(a.documentos.mesa(luego), Mesa::Ordenado { carpetas: vec![tema::EMPLEO], por_revisar: 2 });
+        assert_eq!(a.documentos.mesa(luego), Mesa::Ordenado { carpetas: vec![tema::AUTONOMO], por_revisar: 2 });
         teclas(&mut a, "<esc><enter>");
         assert!(!a.documentos.abierto());
         assert_eq!(a.documentos.mesa(luego), Mesa::Reposo);
@@ -1333,21 +1347,15 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Si no va nada a Claude (apagada, lo pegado no es un fichero, ya lo tienes) o no entiende ninguno, la mesa
-    /// no dice «recibido» ni «ordenado»: sigue esperando.
+    /// Si no va nada al lector (lo pegado no es un fichero, ya lo tienes) o no se entiende ninguno, la mesa no dice
+    /// «recibido» ni «ordenado»: sigue esperando.
     #[test]
     fn la_mesa_no_dice_lo_que_no_ha_pasado() {
-        let mut a = app();
-        a.documentos.modo = Err(clasificar::COMO_ENCENDER.into());
         let (dir, v) = ficheros(&[("uno.pdf", b"%PDF uno")]);
-        a.pegar(&v[0].to_string_lossy());
-        assert!(a.documentos.abierto());
-        assert_eq!(a.documentos.mesa(Instant::now()), Mesa::Reposo);
         let mut a = app();
-        a.documentos.modo = Ok(Modo::Claude);
         a.pegar("hola, esto no es un fichero");
         assert_eq!(a.documentos.mesa(Instant::now()), Mesa::Reposo);
-        // Ya metido: no va a Claude.
+        // Ya metido: no va al lector.
         let ya = clasificar::nombre_copia(&clasificar::leer(&v[0]).unwrap());
         a.ctx.datos.gastos.first_mut().unwrap().doc = ya;
         pegar(&mut a, &v);
@@ -1381,7 +1389,7 @@ mod tests {
             teclas(&mut a, "<esc>");
         }
         if estado == "ordenado" {
-            llega_el(&mut a, &v[1], Ok(nomina_de_octubre()));
+            llega_el(&mut a, &v[1], Ok(gasolina()));
             llega_el(&mut a, &v[2], Ok(gasto_de("Imprenta Inventada", 40.0, &fmt::hoy())));
         }
         let (w, h) = (var("W", "120").parse().unwrap(), var("H", "36").parse().unwrap());
@@ -1415,8 +1423,7 @@ mod tests {
         a.ctx.datos.gastos.first_mut().unwrap().doc = ya;
         pegar(&mut a, &v);
         llega_el(&mut a, &v[0], Ok(gasto_de("Gasolinera Inventada", 34.79, &fmt::hoy())));
-        let n = Nomina { id: "n-oct".into(), anio: fmt::anio_actual(), mes: 10, empresa: "Empresa Inventada".into(), dinerario: 2100.0, ..Default::default() };
-        llega_el(&mut a, &v[1], Ok(Entendido { apunte: Apunte::Nomina(n), que: "nómina".into(), moneda: None, avisos: vec![] }));
+        llega_el(&mut a, &v[1], Ok(gasolina()));
         llega_el(&mut a, &v[2], Err("No se lee bien: la foto está movida.".into()));
         // El juego: unos segundos de carrera y, al final, en el aire.
         let t0 = Instant::now();
