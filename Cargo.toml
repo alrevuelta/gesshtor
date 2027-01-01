@@ -1,30 +1,61 @@
-[package]
-name = "gesshtor"
+# gesshtor, la app de terminal, y sus dos partes, que se pueden usar solas (ver el README):
+# - crates/impuestos: los datos de una persona y todo lo de Hacienda (dominio, hacienda, red);
+# - crates/recibos: leer una factura o un tique y sacar sus datos (ocr, lector).
+# `cargo test` y `cargo clippy` pasan por los tres (default-members). La web compila aparte (web/nucleo).
+[workspace]
+members = [".", "crates/impuestos", "crates/recibos"]
+default-members = [".", "crates/impuestos", "crates/recibos"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/alrevuelta/gesshtor"
 
-[dependencies]
+[workspace.dependencies]
+gesshtor-impuestos = { path = "crates/impuestos" }
+gesshtor-recibos = { path = "crates/recibos" }
 chrono = "0.4.45"
-# Para abrir las fotos que lee el OCR (`ocr`).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
-# Los datos de un recibo con el modelo ajustado (GGUF): llama.cpp (C++), compilado dentro; en el Mac, con Metal. La
-# versión con la que se midió el modelo. Sin OpenMP (en Linux musl no se enlazaría). Ver `src/lector`.
 llama-cpp-2 = { version = "=0.1.161", default-features = false }
-# El OCR local: PP-OCR con el motor MNN (C++), en la CPU. Ver `src/ocr`.
 ocr-rs = "=2.4.1"
 p12-keystore = "0.4"
 pdfplumber = "0.4.1"
 ratatui = "0.30"
-# Para el esquema de los datos de un recibo (`lector::esquema`, igual que en Python).
 regex = "1"
 rpassword = "7"
-# La huella del modelo que se baja (`lector::descarga`).
 sha2 = "0.10"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 ureq = { version = "3", default-features = false, features = ["rustls", "cookies", "gzip"] }
 x509-parser = "0.18"
+
+[package]
+name = "gesshtor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Compilar MNN (el motor del OCR) en vez de bajarlo: para Linux musl (ver .github/workflows/ci.yml).
+mnn-desde-fuente = ["gesshtor-recibos/mnn-desde-fuente"]
+
+[dependencies]
+gesshtor-impuestos.workspace = true
+gesshtor-recibos.workspace = true
+chrono.workspace = true
+ratatui.workspace = true
+rpassword.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+gesshtor-impuestos = { workspace = true, features = ["pruebas"] }
+gesshtor-recibos = { workspace = true, features = ["pruebas"] }
 
 # Para repartir: `cargo build --profile dist` (más pequeño y algo más lento de compilar).
 [profile.dist]

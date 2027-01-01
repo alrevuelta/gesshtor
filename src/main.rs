@@ -181,7 +181,7 @@ fn salir_con(e: &str) -> ! {
 /// La ruta del modelo que lee los recibos: si aún no está en el equipo, lo baja ahora (la primera vez), contando por
 /// la salida de errores cuánto lleva (la salida es para el JSON).
 fn modelo_bajado() -> Result<PathBuf, String> {
-    use gesshtor::lector::descarga::{asegurar, MODELO};
+    use gesshtor::descarga::{asegurar, MODELO};
     let terminal = std::io::stderr().is_terminal();
     let mut ultimo = None;
     let ruta = asegurar(&MODELO, |bajado, total| {

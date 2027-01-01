@@ -2,6 +2,9 @@
 //! certificado consulta Hacienda y la Seguridad Social (nunca presenta nada) y guarda todo en una carpeta
 //! (`datos.json` con lo que apuntas, lo traído y lo leído en `fuentes/` y los PDF de Hacienda en `justificantes/`).
 //!
+//! Dos partes se pueden usar solas, como crates: `crates/impuestos` (`dominio`, `hacienda` y `red`) y `crates/recibos`
+//! (`ocr`, `lector` y `descarga`). Aquí se usan con su nombre de siempre (`crate::dominio`…).
+//!
 //! - `dominio`: los datos de una persona (también lo traído de Hacienda y la Seguridad Social), su carpeta y cómo se
 //!   escriben importes y fechas.
 //! - `hacienda`: todo lo de Hacienda: lo presentado y sus PDF, leerlos y los cálculos (IVA, IRPF, 303 y 130).
@@ -20,16 +23,13 @@
 #![allow(clippy::result_large_err)]
 pub mod brokers;
 pub mod clasificar;
-pub mod dominio;
-pub mod hacienda;
 pub mod informe;
-pub mod lector;
-pub mod ocr;
-pub mod red;
 pub mod sincronizar;
 pub mod tgss;
 pub mod tui;
 
+pub use gesshtor_impuestos::{dominio, donde, hacienda, red};
+pub use gesshtor_recibos::{descarga, lector, ocr};
 /// La versión y el commit del que sale el ejecutable («0.1.0 · 1a2b3c4d5e6f», «-sucio» si había cambios sin
-/// commit): lo pone `build.rs`.
-pub const VERSION: &str = concat!(env!("GESSHTOR_VERSION"), " · ", env!("GESSHTOR_COMMIT"));
+/// commit): la pone `crates/impuestos/build.rs`.
+pub use gesshtor_impuestos::VERSION;

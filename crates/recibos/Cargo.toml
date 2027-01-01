@@ -1,0 +1,33 @@
+[package]
+name = "gesshtor-recibos"
+description = "Leer facturas y tiques (PDF o foto) y sacar sus datos en el propio equipo: OCR y un modelo pequeño ajustado."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["motores"]
+# Los motores en C++: el OCR (MNN) y el modelo (llama.cpp). Sin ellos quedan `lineas` y `esquema`.
+motores = ["dep:image", "dep:llama-cpp-2", "dep:ocr-rs", "dep:pdfplumber", "dep:sha2", "dep:ureq"]
+# Compilar MNN en vez de bajarlo (Linux musl, ver .github/workflows/ci.yml).
+mnn-desde-fuente = ["motores", "ocr-rs/build-mnn-from-source"]
+# Ayudas para las pruebas de quien lo usa (`ocr::tique_escaneado`).
+pruebas = []
+
+[dependencies]
+# Para abrir las fotos que lee el OCR (`ocr`).
+image = { workspace = true, optional = true }
+# Los datos de un recibo con el modelo ajustado (GGUF): llama.cpp (C++), compilado dentro; en el Mac, con Metal. La
+# versión con la que se midió el modelo. Sin OpenMP (en Linux musl no se enlazaría). Ver `src/lector.rs`.
+llama-cpp-2 = { workspace = true, optional = true }
+# El OCR local: PP-OCR con el motor MNN (C++), en la CPU. Ver `src/ocr.rs`.
+ocr-rs = { workspace = true, optional = true }
+pdfplumber = { workspace = true, optional = true }
+# Para el esquema de los datos de un recibo (`esquema`, igual que en Python).
+regex.workspace = true
+serde_json.workspace = true
+# La huella del modelo que se baja (`descarga`).
+sha2 = { workspace = true, optional = true }
+unicode-normalization.workspace = true
+ureq = { workspace = true, optional = true }

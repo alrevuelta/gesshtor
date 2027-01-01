@@ -121,7 +121,7 @@ pub struct Documentos {
 }
 
 /// Lo que ocupa el modelo, en MB (para decirlo mientras se baja).
-const MB: u64 = (crate::lector::descarga::MODELO.bytes + 500_000) / 1_000_000;
+const MB: u64 = (crate::descarga::MODELO.bytes + 500_000) / 1_000_000;
 
 /// Lo que la mesa del gestor dice «¡recibido!» al soltar, antes de ponerse a leer.
 const RECIBIDO: Duration = Duration::from_millis(1500);

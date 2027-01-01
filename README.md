@@ -18,6 +18,19 @@ Run:
 ./gesshtor --certificado tucertificado.p12
 ```
 
+# en tu código
+
+Dos partes de gesshtor se pueden usar solas, como crates de Rust, desde este repositorio (no están en crates.io):
+
+```toml
+[dependencies]
+gesshtor-impuestos = { git = "https://github.com/alrevuelta/gesshtor" }
+gesshtor-recibos = { git = "https://github.com/alrevuelta/gesshtor" }
+```
+
+* `gesshtor-impuestos` ([`crates/impuestos`](crates/impuestos)): los datos de un autónomo o un asalariado y todo lo de Hacienda: facturas y gastos, los modelos 303, 130, 390 y la Renta (sus cálculos y leer sus PDF), el IRPF y preguntar lo presentado con tu certificado.
+* `gesshtor-recibos` ([`crates/recibos`](crates/recibos)): leer una factura o un tique (PDF o foto) y sacar sus datos en tu ordenador, con el OCR y el modelo local. Con `default-features = false`, sin los motores en C++: solo el esquema y las filas, como usa la web.
+
 # con quién habla
 
 Solo con Hacienda (`agenciatributaria.gob.es`) y la Seguridad Social (`seg-social.es`). La primera vez que se abre baja de Hugging Face (`huggingface.co`) el modelo que lee los recibos (397 MB), sin mandar nada tuyo. Los recibos se leen en tu ordenador: nada sale de él.

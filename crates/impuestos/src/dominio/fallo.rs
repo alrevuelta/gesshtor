@@ -45,8 +45,39 @@ pub struct Error {
 #[macro_export]
 macro_rules! donde {
     ($funcion:literal) => {
-        concat!(file!(), " · ", $funcion)
+        $crate::dominio::fallo::desde_src(concat!(file!(), " · ", $funcion))
     };
+}
+
+/// Lo de `donde!`, con la ruta desde el `src/` de su crate («crates/impuestos/src/dominio/almacen.rs · abrir_fuente» →
+/// «src/dominio/almacen.rs · abrir_fuente»): se lee igual en todos los crates de gesshtor, y si gesshtor viene de fuera
+/// (una dependencia) no sale la carpeta de quien lo compila. La ruta acaba en el primer « · ».
+#[doc(hidden)]
+pub const fn desde_src(s: &'static str) -> &'static str {
+    let b = s.as_bytes();
+    let sep = " · ".as_bytes();
+    let (mut fin, mut i) = (b.len(), 0);
+    while i + sep.len() <= b.len() {
+        if b[i] == sep[0] && b[i + 1] == sep[1] && b[i + 2] == sep[2] && b[i + 3] == sep[3] {
+            fin = i;
+            break;
+        }
+        i += 1;
+    }
+    const fn barra(c: u8) -> bool {
+        c == b'/' || c == b'\\'
+    }
+    let (mut corte, mut j) = (0, 0);
+    while j + 4 <= fin {
+        if b[j] == b's' && b[j + 1] == b'r' && b[j + 2] == b'c' && barra(b[j + 3]) && (j == 0 || barra(b[j - 1])) {
+            corte = j;
+        }
+        j += 1;
+    }
+    match std::str::from_utf8(b.split_at(corte).1) {
+        Ok(t) => t,
+        Err(_) => s,
+    }
 }
 
 /// Líneas que lleva como mucho un fragmento, y caracteres por línea.
@@ -363,6 +394,21 @@ pub fn tapar(t: &str, nombres: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `donde!` da la ruta desde el `src/` de su crate, venga de donde venga.
+    #[test]
+    fn donde_desde_src() {
+        assert_eq!(crate::donde!("f"), "src/dominio/fallo.rs · f");
+        for (ruta, corta) in [
+            ("src/tgss/sede.rs · leer", "src/tgss/sede.rs · leer"),
+            ("crates/impuestos/src/dominio/almacen.rs · abrir", "src/dominio/almacen.rs · abrir"),
+            ("/home/ana/src/otro/crates/impuestos/src/hacienda/lectura.rs · leer (src/x)", "src/hacienda/lectura.rs · leer (src/x)"),
+            ("C:\\a\\crates\\impuestos\\src\\red\\cliente.rs · get", "src\\red\\cliente.rs · get"),
+            ("sin ruta", "sin ruta"),
+        ] {
+            assert_eq!(desde_src(ruta), corta);
+        }
+    }
 
     #[test]
     fn tapa_los_datos_personales() {

@@ -7,16 +7,16 @@
 //!   fp32, dentro del ejecutable (`modelos/ocr`, unos 31 MB). Motor: MNN, con el crate `ocr-rs`, en la CPU (en un Mac
 //!   M, unas 0,25 s por recibo). Ajustes: los de rapidocr 3.10, con el que se entrenó el modelo que lee los recibos.
 //! - Salida: el texto por filas (`lineas`), lo mismo para los dos.
-mod lineas;
+use crate::lineas;
 
 use image::{DynamicImage, GenericImageView, ImageDecoder, ImageReader, imageops::FilterType};
 use ocr_rs::{DetOptions, OcrEngine, OcrEngineConfig, RecOptions};
 use std::io::Cursor;
 use std::sync::OnceLock;
 
-const DET: &[u8] = include_bytes!("../../modelos/ocr/det.mnn");
-const REC: &[u8] = include_bytes!("../../modelos/ocr/rec.mnn");
-const DICCIONARIO: &[u8] = include_bytes!("../../modelos/ocr/dict.txt");
+const DET: &[u8] = include_bytes!("../modelos/ocr/det.mnn");
+const REC: &[u8] = include_bytes!("../modelos/ocr/rec.mnn");
+const DICCIONARIO: &[u8] = include_bytes!("../modelos/ocr/dict.txt");
 
 /// El texto de un recibo, por filas: un PDF o una imagen (JPG, PNG, GIF o WebP). La primera imagen carga los modelos.
 pub fn texto(bytes: &[u8]) -> Result<String, String> {
@@ -259,8 +259,9 @@ fn sin_salida<T>(f: impl FnOnce() -> T) -> T {
 
 /// Para las pruebas: un PDF de una página que solo lleva una imagen, como el de un escáner. `filtro` es «DCTDecode»
 /// con un JPEG, o «» con los píxeles tal cual (`espacio`: «DeviceRGB» o «DeviceGray», de 8 bits).
-#[cfg(test)]
-pub(crate) fn pdf_con_imagen(w: u32, h: u32, espacio: &str, filtro: &str, datos: &[u8]) -> Vec<u8> {
+#[cfg(any(test, feature = "pruebas"))]
+#[doc(hidden)]
+pub fn pdf_con_imagen(w: u32, h: u32, espacio: &str, filtro: &str, datos: &[u8]) -> Vec<u8> {
     let (pw, ph) = (w as f32 / 2.0, h as f32 / 2.0);
     let contenido = format!("q {pw:.2} 0 0 {ph:.2} 0 0 cm /Im0 Do Q");
     let filtro = if filtro.is_empty() { String::new() } else { format!(" /Filter /{filtro}") };
@@ -295,9 +296,10 @@ pub(crate) fn pdf_con_imagen(w: u32, h: u32, espacio: &str, filtro: &str, datos:
 }
 
 /// Para las pruebas: el tique de `pruebas/ocr/tique.jpg` escaneado, en un PDF (con su JPEG dentro).
-#[cfg(test)]
-pub(crate) fn tique_escaneado() -> Vec<u8> {
-    let jpg = include_bytes!("../../pruebas/ocr/tique.jpg");
+#[cfg(any(test, feature = "pruebas"))]
+#[doc(hidden)]
+pub fn tique_escaneado() -> Vec<u8> {
+    let jpg = include_bytes!("../pruebas/ocr/tique.jpg");
     let img = image::load_from_memory(jpg).unwrap();
     pdf_con_imagen(img.width(), img.height(), "DeviceRGB", "DCTDecode", jpg)
 }
@@ -317,7 +319,7 @@ mod tests {
     /// Un tique inventado con el total al doble de alto y muy junto: sin releerlo, no sale.
     #[test]
     fn total_alto_y_estrecho() {
-        let t = texto(include_bytes!("../../pruebas/ocr/total_alto.png")).unwrap();
+        let t = texto(include_bytes!("../pruebas/ocr/total_alto.png")).unwrap();
         assert!(t.contains("228,00"), "{t}");
         assert!(es_importe("1.234,50 EUR") && es_importe("228,00€"));
         assert!(!es_importe("2028") && !es_importe("12:30") && !es_importe("Total 2,00") && !es_importe("€"));
@@ -331,7 +333,7 @@ mod tests {
     /// Una factura en PDF de las de prueba (inventada), con dos tipos de IVA: sale igual que en el entrenamiento.
     #[test]
     fn lee_un_pdf() {
-        let t = texto(include_bytes!("../../pruebas/ocr/factura.pdf")).unwrap();
+        let t = texto(include_bytes!("../pruebas/ocr/factura.pdf")).unwrap();
         for esperado in [
             "N.I.F. A46463303   46019 Valencia",
             "Número: 2023-0778   Fecha: 01.09.2023",
@@ -347,14 +349,14 @@ mod tests {
     /// texto, o no es de las que se leen (aquí, de 1 bit), lo dice, en vez de dar un texto vacío.
     #[test]
     fn pdf_escaneado() {
-        let foto = texto(include_bytes!("../../pruebas/ocr/tique.jpg")).unwrap();
+        let foto = texto(include_bytes!("../pruebas/ocr/tique.jpg")).unwrap();
         assert_eq!(texto(&tique_escaneado()).unwrap(), foto);
-        let img = image::load_from_memory(include_bytes!("../../pruebas/ocr/tique.jpg")).unwrap();
+        let img = image::load_from_memory(include_bytes!("../pruebas/ocr/tique.jpg")).unwrap();
         let (w, h) = (img.width(), img.height());
         assert_eq!(texto(&pdf_con_imagen(w, h, "DeviceRGB", "", &img.to_rgb8().into_raw())).unwrap(), foto);
         let gris = texto(&pdf_con_imagen(w, h, "DeviceGray", "", &img.to_luma8().into_raw())).unwrap();
         assert!(gris.contains("NIF:62132633L") && gris.contains("TOTAL   35,00€"), "{gris}");
-        assert!(texto(include_bytes!("../../pruebas/ocr/escaneado.pdf")).unwrap_err().contains("no se ve texto"));
+        assert!(texto(include_bytes!("../pruebas/ocr/escaneado.pdf")).unwrap_err().contains("no se ve texto"));
         let fax = String::from_utf8_lossy(&pdf_con_imagen(8, 8, "DeviceGray", "", &[0; 8])).replace("/BitsPerComponent 8", "/BitsPerComponent 1");
         assert!(texto(fax.as_bytes()).unwrap_err().contains("no se puede leer"), "{:?}", texto(fax.as_bytes()));
     }
@@ -362,7 +364,7 @@ mod tests {
     /// Una foto de un tique de los de prueba (inventado): lee el NIF, el número, la fecha y el total.
     #[test]
     fn lee_un_tique() {
-        let t = texto(include_bytes!("../../pruebas/ocr/tique.jpg")).unwrap();
+        let t = texto(include_bytes!("../pruebas/ocr/tique.jpg")).unwrap();
         for esperado in ["NIF:62132633L", "Recibo T-7232/2024   20/6/24", "TOTAL   35,00€"] {
             assert!(t.contains(esperado), "falta «{esperado}» en:\n{t}");
         }
@@ -372,7 +374,7 @@ mod tests {
     /// nada.
     #[test]
     fn endereza_por_el_exif() {
-        let t = texto(include_bytes!("../../pruebas/ocr/tique_girado.jpg")).unwrap();
+        let t = texto(include_bytes!("../pruebas/ocr/tique_girado.jpg")).unwrap();
         for esperado in ["NIF:62132633L", "TOTAL   35,00€"] {
             assert!(t.contains(esperado), "falta «{esperado}» en:\n{t}");
         }

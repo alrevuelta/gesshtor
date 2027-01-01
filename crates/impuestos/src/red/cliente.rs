@@ -1,7 +1,7 @@
 //! Un navegador mínimo para hablar con Hacienda y la Seguridad Social (y, solo si activas su conector, con tu
 //! bróker): identifica con el certificado en la conexión TLS, guarda las cookies de la sesión y sigue las
 //! redirecciones a mano, solo dentro de los dominios permitidos (nunca se manda nada a otro sitio). (El modelo que
-//! lee los recibos se baja aparte, sin datos tuyos: ver `lector::descarga`.)
+//! lee los recibos se baja aparte, sin datos tuyos: ver `gesshtor-recibos`, `descarga`.)
 use super::certificado::Certificado;
 use std::time::Duration;
 

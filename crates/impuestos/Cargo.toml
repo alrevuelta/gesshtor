@@ -1,0 +1,20 @@
+[package]
+name = "gesshtor-impuestos"
+description = "Los impuestos de un autónomo en España: facturas y gastos, los modelos 303, 130, 390 y la Renta, el IRPF y lo presentado en Hacienda."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Ayudas para las pruebas de quien lo usa (`Certificado::de_prueba`).
+pruebas = []
+
+[dependencies]
+chrono.workspace = true
+p12-keystore.workspace = true
+pdfplumber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+x509-parser.workspace = true

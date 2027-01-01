@@ -12,7 +12,7 @@ mod entendido;
 pub use entendido::{categoria, de_recibo, guardar, repetido, Apunte, Entendido};
 
 use crate::dominio::{almacen, fmt, Datos};
-use crate::lector::{descarga, Lector};
+use crate::{descarga, lector::Lector};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -376,10 +376,10 @@ mod tests {
         let hilo = std::thread::spawn(move || lector_en_marcha(rx, salida, b));
         let escaneado = crate::ocr::tique_escaneado();
         let docs: [(&str, &[u8]); 4] = [
-            ("tique.jpg", include_bytes!("../../pruebas/ocr/tique.jpg")),
+            ("tique.jpg", include_bytes!("../../crates/recibos/pruebas/ocr/tique.jpg")),
             ("tique_escaneado.pdf", &escaneado),
-            ("factura.pdf", include_bytes!("../../pruebas/ocr/factura.pdf")),
-            ("escaneado.pdf", include_bytes!("../../pruebas/ocr/escaneado.pdf")),
+            ("factura.pdf", include_bytes!("../../crates/recibos/pruebas/ocr/factura.pdf")),
+            ("escaneado.pdf", include_bytes!("../../crates/recibos/pruebas/ocr/escaneado.pdf")),
         ];
         for (nombre, bytes) in docs {
             tx.send((Fichero { nombre: nombre.into(), tipo: "application/pdf", bytes: bytes.to_vec(), huella: huella(bytes) }, String::new(), fmt::hoy())).unwrap();

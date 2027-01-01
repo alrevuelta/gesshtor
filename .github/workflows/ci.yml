@@ -1,6 +1,6 @@
 name: ci
 # Una release se crea a mano en GitHub (con su etiqueta, «v0.1.1»): al publicarla, se compila para cada sistema y
-# se le suben los ejecutables y el SHA256SUMS. La versión que dice la app es la de la etiqueta (ver build.rs).
+# se le suben los ejecutables y el SHA256SUMS. La versión que dice la app es la de la etiqueta (ver crates/impuestos/build.rs).
 on:
   push:
     branches: [main]
@@ -69,8 +69,8 @@ jobs:
           docker run --rm -v "$PWD":/w -w /w -e GESSHTOR_VERSION -e GESSHTOR_COMMIT alpine:3.23 sh -c '
             apk add --no-cache rust cargo g++ cmake make git linux-headers clang-dev > /dev/null &&
             mkdir -p /tmp/cxx && ln -s /usr/lib/libstdc++.a /tmp/cxx/ &&
-            RUSTFLAGS="-C target-feature=+crt-static -L native=/tmp/cxx" cargo rustc --profile dist \
-              --target x86_64-alpine-linux-musl --features ocr-rs/build-mnn-from-source --bin gesshtor \
+            RUSTFLAGS="-C target-feature=+crt-static -L native=/tmp/cxx" cargo rustc -p gesshtor --profile dist \
+              --target x86_64-alpine-linux-musl --features mnn-desde-fuente --bin gesshtor \
               -- -C link-arg=/usr/lib/libc.a'
           sudo chown -R "$(id -u):$(id -g)" target
           mkdir -p target/${{ matrix.target }}/dist
@@ -81,8 +81,8 @@ jobs:
       - if: matrix.nombre != 'macos-x86_64'
         run: |
           target/${{ matrix.target }}/dist/gesshtor --version
-          target/${{ matrix.target }}/dist/gesshtor json texto pruebas/ocr/tique.jpg | grep -q 62132633L
-          target/${{ matrix.target }}/dist/gesshtor json texto pruebas/ocr/factura.pdf | grep -q A46463303
+          target/${{ matrix.target }}/dist/gesshtor json texto crates/recibos/pruebas/ocr/tique.jpg | grep -q 62132633L
+          target/${{ matrix.target }}/dist/gesshtor json texto crates/recibos/pruebas/ocr/factura.pdf | grep -q A46463303
       # En un .tar.gz (Linux y Mac), para que siga siendo ejecutable al descargarlo; en Windows, un .zip.
       - name: Empaquetar
         run: |

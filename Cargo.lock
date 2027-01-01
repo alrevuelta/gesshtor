@@ -1192,20 +1192,41 @@ name = "gesshtor"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "gesshtor-impuestos",
+ "gesshtor-recibos",
+ "ratatui",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "gesshtor-impuestos"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "p12-keystore",
+ "pdfplumber",
+ "serde",
+ "serde_json",
+ "ureq",
+ "x509-parser",
+]
+
+[[package]]
+name = "gesshtor-recibos"
+version = "0.1.0"
+dependencies = [
  "image",
  "llama-cpp-2",
  "ocr-rs",
- "p12-keystore",
  "pdfplumber",
- "ratatui",
  "regex",
- "rpassword",
- "serde",
  "serde_json",
  "sha2 0.10.9",
  "unicode-normalization",
  "ureq",
- "x509-parser",
 ]
 
 [[package]]

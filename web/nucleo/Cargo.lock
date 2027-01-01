@@ -191,6 +191,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "gesshtor-recibos"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -326,10 +335,9 @@ dependencies = [
 name = "nucleo"
 version = "0.1.0"
 dependencies = [
+ "gesshtor-recibos",
  "pdfplumber",
- "regex",
  "serde_json",
- "unicode-normalization",
 ]
 
 [[package]]

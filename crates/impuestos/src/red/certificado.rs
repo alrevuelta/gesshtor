@@ -150,7 +150,8 @@ impl Certificado {
 
     /// Para las pruebas: uno sin fichero ni clave (no sirve para conectarse), con ese NIF y ese nombre (en
     /// mayúsculas, como vienen).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pruebas"))]
+    #[doc(hidden)]
     pub fn de_prueba(nif: &str, nombre_pila: &str, apellidos: &str) -> Certificado {
         Certificado {
             ruta: PathBuf::new(),

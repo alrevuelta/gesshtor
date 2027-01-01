@@ -1100,12 +1100,12 @@ mod pruebas {
     /// multiplicados por un factor no basta: se puede deducir). Se leen directamente; sus pruebas se pasan con
     /// `--ignored`.
     fn documento(nombre: &str) -> pdf::Documento {
-        let ruta = Path::new(env!("CARGO_MANIFEST_DIR")).join("pruebas").join(nombre);
+        let ruta = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pruebas").join(nombre);
         pdf::abrir(&ruta).unwrap_or_else(|e| panic!("{}: {e}", ruta.display()))
     }
 
     fn de_pruebas<T: serde::de::DeserializeOwned>(nombre: &str) -> T {
-        let ruta = Path::new(env!("CARGO_MANIFEST_DIR")).join("pruebas").join(nombre);
+        let ruta = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pruebas").join(nombre);
         serde_json::from_str(&std::fs::read_to_string(ruta).unwrap()).unwrap()
     }
 

@@ -8,11 +8,7 @@
 //! - Todo como en el entrenamiento y en la prueba de Rust del paquete del modelo: la misma instrucción, el texto hasta
 //!   6.000 caracteres, sin BOS y la palabra más probable cada vez (sin azar) hasta `<|im_end|>`, 512 como mucho.
 
-// Copiado tal cual de la prueba de Rust del paquete del modelo (comprobado igual que Python en 49.776 respuestas): sin
-// tocarlo, para poder compararlo con el original.
-#[allow(clippy::unnecessary_map_or, clippy::collapsible_if, clippy::get_first, clippy::redundant_guards, clippy::regex_creation_in_loops)]
-mod esquema;
-pub mod descarga;
+use crate::esquema;
 
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -125,39 +121,6 @@ fn hilos() -> i32 {
 mod tests {
     use super::*;
 
-    /// Lo que contestó el modelo en algunos recibos de prueba (inventados), con su texto: el esquema y el filtro dan lo
-    /// mismo que el original del paquete del modelo, el comprobado con Python (`pruebas/lector/esquema.jsonl`).
-    #[test]
-    fn esquema_como_en_python() {
-        let casos = include_str!("../../pruebas/lector/esquema.jsonl");
-        let mut n = 0;
-        for l in casos.lines().filter(|l| !l.trim().is_empty()) {
-            let c: Value = serde_json::from_str(l).unwrap();
-            let r = esquema::procesa(c["salida"].as_str().unwrap(), c["texto"].as_str().unwrap());
-            assert_eq!(r, c["esperado"], "{}", c["id"]);
-            n += 1;
-        }
-        assert!(n >= 10);
-    }
-
-    /// El nombre del emisor en dos o tres líneas, con el cliente en la otra columna: está, y no hay que avisar. Uno
-    /// inventado, a medias o con los trozos desordenados, sí.
-    #[test]
-    fn emisor_en_varias_lineas() {
-        let motivo = |p: &str, t: &str| {
-            let r = serde_json::json!({"t": "factura", "p": p, "n": "F1", "f": "01/07/2026", "tot": "60,00€"}).to_string();
-            esquema::procesa(&r, &format!("Factura F1   01/07/2026\n{t}\nTOTAL   60,00€"))["motivo"].as_str().unwrap().to_string()
-        };
-        let dos = "CARDO & ESTELA ASESORES,   Cliente\nS.L.   MIRTO, S.L.\nCalle Alta 1   Calle Baja 2";
-        assert_eq!(motivo("CARDO & ESTELA ASESORES, S.L.", dos), "ok");
-        assert_eq!(motivo("Cardo & Estela Asesores, S.L.", &format!("Emisor: {dos}")), "ok");
-        assert_eq!(motivo("CARDO & ESTELA ASESORES, S.L.", "CARDO & ESTELA   Cliente\nASESORES,   MIRTO\nS.L.   Calle"), "ok");
-        for malo in ["CARDO & ESTELA ASESORES, S.A.", "NOGAL & ESTELA ASESORES, S.L.", "CARDO & ESTELA Cliente", "S.L. CARDO & ESTELA ASESORES,"] {
-            assert_eq!(motivo(malo, dos), "no_en_ocr:p", "{malo}");
-        }
-        assert_eq!(motivo("CARDO & ESTELA ASESORES, S.L.", "CARDO & ESTELA ASESORES,   Cliente\nCalle Alta 1\nS.L."), "no_en_ocr:p");
-    }
-
     /// Con el modelo de verdad (no está en el repositorio): `GESSHTOR_MODELO=ruta.gguf cargo test -- --ignored lector`.
     /// Lee la factura de prueba (dos tipos de IVA). Un texto enorme sin sentido (cada cifra es un token) no rompe el
     /// programa ni se da por bueno; y lo que no es una factura ni un tique, lo dice.
@@ -166,7 +129,7 @@ mod tests {
     fn lee_una_factura() {
         let modelo = std::env::var("GESSHTOR_MODELO").expect("falta GESSHTOR_MODELO");
         let lector = Lector::cargar(Path::new(&modelo)).unwrap();
-        let texto = crate::ocr::texto(include_bytes!("../../pruebas/ocr/factura.pdf")).unwrap();
+        let texto = crate::ocr::texto(include_bytes!("../pruebas/ocr/factura.pdf")).unwrap();
         let r = lector.datos(&texto).unwrap();
         assert_eq!(r["campos"]["proveedor_nif"], "A46463303", "{r}");
         assert_eq!(r["campos"]["iva"][1]["cuota"], 9.58, "{r}");

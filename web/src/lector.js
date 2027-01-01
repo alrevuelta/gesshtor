@@ -3,7 +3,7 @@ import { LoggerWithoutDebug, Wllama } from "@wllama/wllama";
 import { cargarNucleo } from "./nucleo.js";
 
 const base = new URL(import.meta.env.BASE_URL, location.href).href;
-// El mismo fichero que se baja gesshtor (src/lector/descarga.rs), en su versión exacta.
+// El mismo fichero que se baja gesshtor (crates/recibos/src/descarga.rs), en su versión exacta.
 const MODELO = "https://huggingface.co/alrevuelta/gesshtor-recibos-v2/resolve/c2d0b5cbfcef902cd88e2d85272c53920a245a4a/qwen3-0.6b-recibos-v2-Q4_K_M.gguf";
 const PIEZAS = 4096 - 512; // las que caben en el modelo, menos las de la respuesta
 const PAGINAS = 3;

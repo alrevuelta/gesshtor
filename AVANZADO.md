@@ -148,7 +148,7 @@ abre el PDF, `S` trae lo último de Hacienda y la Seguridad Social, `!` enseña 
 ## Cómo está hecho
 
 ```
-src/
+crates/impuestos/src/  se puede usar solo, como crate (ver el README): los datos y todo lo de Hacienda
 ├─ dominio/   los datos de una persona, con tipos: lo que apuntas (facturas, gastos, clientes, nóminas) y lo que
 │             se trae (lo presentado en Hacienda, la Renta leída, la Seguridad Social; fuente.rs: cómo se
 │             guarda cada cosa traída o leída; fallo.rs: el informe de lo que no se entiende); las facturas y
@@ -162,14 +162,19 @@ src/
 │             común (modelo.rs, formulario.rs); preguntar lo presentado y bajar los PDF (consulta.rs), leerlos
 │             (lectura.rs, pdf.rs, generico.rs), el IRPF de la actividad y de un sueldo (irpf.rs), las
 │             reglas del ahorro (ahorro.rs) y cuándo toca el 720 y el 721 (modelo_720.rs)
+└─ red/       lo que comparten todos: el certificado y la conexión HTTPS (solo con sus dominios, Rust puro)
+crates/recibos/src/    se puede usar solo, como crate: leer un recibo (sin la feature `motores`, solo lo que usa
+                       la web: lineas.rs y esquema.rs); los modelos del OCR, en crates/recibos/modelos/ocr
+├─ ocr.rs     el texto de un recibo, en el propio equipo: del PDF o, en una foto, con el OCR
+├─ lineas.rs  ese texto, en filas
+├─ lector.rs  sus datos con el modelo ajustado (llama.cpp)
+├─ esquema.rs lo que contesta el modelo, pasado a los campos de gesshtor, y el filtro de lo dudoso
+└─ descarga.rs  bajar el modelo la primera vez
+src/          la app, que usa los dos con su nombre de siempre (crate::dominio, crate::ocr…)
 ├─ tgss/      la Seguridad Social: entrar con el certificado, Importass (importass.rs) y la Sede (sede.rs)
 ├─ brokers/   (opcional) los conectores con brókeres (degiro.rs): cada uno trae lo de tu cuenta y lo traduce al
 │             formato común de dominio/inversiones.rs; no calculan nada
-├─ red/       lo que comparten todos: el certificado y la conexión HTTPS (solo con sus dominios, Rust puro)
 ├─ sincronizar.rs  traer lo último de las dos con el certificado: lo presentado, los PDF y la Seguridad Social
-├─ ocr/       el texto de un recibo, en el propio equipo: del PDF o, en una foto, con el OCR (lineas.rs, en líneas)
-├─ lector/    sus datos con el modelo ajustado (llama.cpp): el esquema y el filtro (esquema.rs) y la descarga del
-│             modelo (descarga.rs)
 ├─ clasificar/  los recibos que arrastras: las rutas pegadas, el hilo que los lee y comprobar lo que saca el modelo
 │             y pasarlo a gasto o factura (entendido.rs)
 ├─ informe/   lo que enseñan las pantallas, como funciones puras: el año, el empleo, el autónomo, el inicio, las
@@ -181,9 +186,9 @@ pruebas/      datos de prueba sin datos de nadie (ver Pruebas)
 
 Una carpeta por cosa y, dentro, todos los ficheros en plano: sin carpetas dentro de carpetas.
 
-**Dónde va cada cosa.** Cada capa usa solo las de arriba en esta lista: `dominio` no usa nada; `red` usa
+**Dónde va cada cosa.** Cada capa usa solo las anteriores: `dominio` no usa nada; `red` usa
 `dominio`; `hacienda`, `tgss` y `brokers`, `dominio` y `red`; `sincronizar`, `clasificar` e `informe`, lo
-anterior; `tui`, todo.
+anterior; `tui`, todo. Aparte, `ocr` no usa nada y `lector` usa `ocr`. Los dos crates no usan nada de la app.
 
 | Pregunta | Dónde |
 |---|---|

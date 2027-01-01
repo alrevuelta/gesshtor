@@ -3,7 +3,7 @@ name: web
 on:
   push:
     branches: [main]
-    paths: [web/**, src/lector/**, src/ocr/lineas.rs, pruebas/lector/**, .github/workflows/web.yml]
+    paths: [web/**, crates/recibos/**, Cargo.toml, .github/workflows/web.yml]
   workflow_dispatch:
 
 permissions:

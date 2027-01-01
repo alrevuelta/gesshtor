@@ -1,13 +1,7 @@
-//! El Rust de gesshtor que usa la web: las palabras de un PDF, las filas (`lineas.rs`) y el esquema con su filtro
-//! (`esquema.rs`). Todo entra y sale en bytes: `reservar`, escribir, llamar, leer `(puntero << 32) | largo` y
+//! El Rust de gesshtor que usa la web: las palabras de un PDF, las filas (`lineas`) y el esquema con su filtro
+//! (`esquema`), de `gesshtor-recibos` sin los motores. Todo entra y sale en bytes: `reservar`, escribir, llamar, leer `(puntero << 32) | largo` y
 //! `soltar`. La entrada la suelta la propia función.
-#[path = "../../../src/lector/esquema.rs"]
-#[allow(dead_code, clippy::all)]
-mod esquema;
-#[path = "../../../src/ocr/lineas.rs"]
-#[allow(dead_code, clippy::all)]
-mod lineas;
-
+use gesshtor_recibos::{esquema, lineas};
 use serde_json::Value;
 
 #[unsafe(no_mangle)]

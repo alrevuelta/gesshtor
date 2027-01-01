@@ -1,7 +1,7 @@
 //! Antes de compilar: el commit del que sale el ejecutable, para saber siempre de qué código es
-//! (`gesshtor --version`). El de `$GESSHTOR_COMMIT` si viene de fuera; si no, el de git, con «-sucio» si hay
+//! (`gesshtor --version`, y lo que se guarda en `fuentes/` y en los informes de fallos: `VERSION`). El de `$GESSHTOR_COMMIT` si viene de fuera; si no, el de git, con «-sucio» si hay
 //! cambios sin commit.
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 
 fn git(args: &[&str]) -> Option<String> {
@@ -23,11 +23,14 @@ fn main() {
     let version = version.unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_default());
     println!("cargo::rustc-env=GESSHTOR_VERSION={version}");
     println!("cargo::rerun-if-env-changed=GESSHTOR_VERSION");
-    // Se vuelve a mirar si cambia el código o git (otro commit, algo añadido); solo lo que existe, para no
-    // recompilar siempre.
-    for p in ["build.rs", "Cargo.toml", "Cargo.lock", "src", ".git/HEAD", ".git/index", ".git/refs", ".git/packed-refs"] {
-        if Path::new(p).exists() {
-            println!("cargo::rerun-if-changed={p}");
-        }
+    // Se vuelve a mirar si cambia el código de cualquier crate de gesshtor o git (otro commit, algo añadido); solo lo
+    // que existe, para no recompilar siempre. Las rutas de git, como las da git (en un worktree, .git es un fichero).
+    let mut mirar = vec![PathBuf::from("build.rs")];
+    if let Some(raiz) = git(&["rev-parse", "--show-toplevel"]).map(PathBuf::from) {
+        mirar.extend(["Cargo.toml", "Cargo.lock", "src", "crates"].map(|p| raiz.join(p)));
+    }
+    mirar.extend(["HEAD", "index", "refs", "packed-refs"].iter().filter_map(|p| git(&["rev-parse", "--git-path", p]).map(PathBuf::from)));
+    for p in mirar.iter().filter(|p| p.exists()) {
+        println!("cargo::rerun-if-changed={}", p.display());
     }
 }
