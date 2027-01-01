@@ -348,8 +348,9 @@ mod tests {
 
     /// 100.000 € y 30.000 € en Andalucía, indefinido, con las cifras de la Orden PJC/297/2026 (cotización de 2026),
     /// la Ley 35/2006 del IRPF (escala estatal del art. 63.1, mínimo de 5.550 € del art. 57, 2.000 € de otros gastos
-    /// del art. 19.2.f) y la Ley andaluza 5/2021 (escala del art. 23 y mínimo de 5.790 € del art. 23 bis), que no
-    /// cambian de 2025 a 2026.
+    /// del art. 19.2.f, que no cambian de 2025 a 2026) y la Ley andaluza 5/2021 (mínimo de 5.790 € del art. 23 bis, sin
+    /// cambios, y escala del art. 23, que la Ley 5/2026, del Presupuesto para 2027, baja con efectos desde el 1/1/2026:
+    /// 9,25, 11,75, 14,75, 18,25 y 22,5 %, y no 9,5, 12, 15, 18,5 y 22,5 % como en 2025).
     #[test]
     fn en_andalucia_con_las_cifras_oficiales() {
         // 100.000 / 12 = 8.333,33 € al mes: pasa de la base máxima, 5.101,20 € (× 12 = 61.214,40 € al año).
@@ -365,18 +366,18 @@ mod tests {
         assert_eq!(s.coste, 120093.63);
         // IRPF: 100.000 − 4.061,61 − 2.000 = 93.938,39 € de base (sin reducción: pasa de 19.747,50 €).
         // Estatal: 8.950,75 + 33.938,39 × 22,5 % = 16.586,89, menos 5.550 × 9,5 % = 527,25 → 16.059,64 €.
-        // Andaluza: 8.910 + 33.938,39 × 22,5 % = 16.546,14, menos 5.790 × 9,5 % = 550,05 → 15.996,09 €.
-        assert_eq!((s.irpf.base, s.irpf.estatal, s.irpf.autonomica, s.irpf.deduccion), (93938.39, 16059.64, 15996.09, 0.0));
-        assert_eq!(s.irpf.total, 32055.73);
-        assert_eq!(s.neto, 63882.66);
+        // Andaluza (2026): 8.760 + 33.938,39 × 22,5 % = 16.396,14, menos 5.790 × 9,25 % = 535,58 → 15.860,56 €.
+        assert_eq!((s.irpf.base, s.irpf.estatal, s.irpf.autonomica, s.irpf.deduccion), (93938.39, 16059.64, 15860.56, 0.0));
+        assert_eq!(s.irpf.total, 31920.2);
+        assert_eq!(s.neto, 64018.19);
         // En 2025 (Orden PJC/178/2025): base máxima 4.909,50 €, MEI del 0,13 % y solidaridad del 0,15, 0,17 y 0,19 %:
         // 2.768,96 + 913,17 + 58,91 + 76,59 + 5,92 × 12 = 70,99 → 3.888,62 €.
         assert_eq!(asalariado(100000.0, false, "andalucia", 2025).ss_trabajador, 3888.62);
         // 30.000 €, sin tope: 30.000 × 6,50 % = 1.950 € y 26.050 € de base. Estatal: 2.112,75 + 5.850 × 15 % − 527,25
-        // = 2.463 €; andaluza: 2.207 + 4.950 × 15 % − 550,05 = 2.399,45 €.
+        // = 2.463 €; andaluza (2026): 2.154,25 + 4.950 × 14,75 % − 5.790 × 9,25 % (535,58) = 2.348,80 €.
         let s = asalariado(30000.0, false, "andalucia", 2026);
-        assert_eq!((s.ss_trabajador, s.irpf.base, s.irpf.estatal, s.irpf.autonomica, s.irpf.total), (1950.0, 26050.0, 2463.0, 2399.45, 4862.45));
-        assert_eq!(s.neto, 23187.55);
+        assert_eq!((s.ss_trabajador, s.irpf.base, s.irpf.estatal, s.irpf.autonomica, s.irpf.total), (1950.0, 26050.0, 2463.0, 2348.8, 4811.8));
+        assert_eq!(s.neto, 23238.2);
     }
 
     #[test]
@@ -424,8 +425,11 @@ mod tests {
         // La cuota por conceptos suma lo mismo (salvo céntimos).
         assert!((suma(&a.cuota) - a.ss).abs() < 0.2, "{} {}", suma(&a.cuota), a.ss);
         assert_eq!(a.rendimiento, r2(35000.0 - a.ss));
-        assert_eq!(a.gdj, r2(a.rendimiento * 0.05), "el 5 % (hasta 2.000 €)");
-        assert_eq!(autonomo(80000.0, 0.0, Cotiza::default(), "", 2026).gdj, 2000.0, "hasta 2.000 €");
+        // Difícil justificación: en 2026, el 10 % hasta 3.000 € (DA 67.ª de la Ley del IRPF, RDL 43/2026); en 2025, el
+        // general, el 5 % hasta 2.000 €.
+        assert_eq!(a.gdj, r2(a.rendimiento * 0.10), "el 10 % (hasta 3.000 €)");
+        assert_eq!(autonomo(80000.0, 0.0, Cotiza::default(), "", 2026).gdj, 3000.0, "hasta 3.000 €");
+        assert_eq!(autonomo(80000.0, 0.0, Cotiza::default(), "", 2025).gdj, 2000.0, "hasta 2.000 €");
         assert_eq!(a.reduccion, 0.0, "con más de 12.000 € no hay reducción");
         assert_eq!(a.neto, r2(35000.0 - a.ss - a.irpf.total));
         // Con poco, la reducción de 1.620 €.

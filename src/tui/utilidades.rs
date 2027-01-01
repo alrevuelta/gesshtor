@@ -1054,7 +1054,14 @@ mod tests {
         assert!(pantalla(&mut a, 120, 36).contains(", la máxima ›"), "hasta la máxima del tramo");
         teclas(&mut a, &"<left>".repeat(20));
         assert!(pantalla(&mut a, 120, 36).contains(", la mínima ›"));
-        teclas(&mut a, "<down><right>");
+        teclas(&mut a, "<down>");
+        if crate::tgss::reglas::autonomos(anio).tarifa_plana.is_none() {
+            // Si ninguna norma fija la tarifa plana de ese año (la de 2026 no la dice el RDL 3/2026 ni la Orden), la
+            // app no se la inventa: la fila lo dice. Se comprueba en el año anterior, que sí la tiene.
+            assert!(pantalla(&mut a, 120, 36).contains(&format!("no la hay en {anio}")));
+            teclas(&mut a, "<down><left><up>");
+        }
+        teclas(&mut a, "<right>");
         let p = pantalla(&mut a, 120, 36);
         assert!(p.contains(&con_foco("tarifa plana", "sí")) && p.contains(" al mes (tarifa plana)"), "{p}");
     }

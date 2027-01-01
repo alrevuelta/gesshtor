@@ -235,7 +235,7 @@ impl Modelo {
         let calc = modelo.calcular(d, anio, q, memo);
         let pres = trimestre::presentadas(d, anio, q, modelo.modelo());
         let conc = pres.as_ref().map(|p| autonomo::conciliar(d, modelo, anio, q, &calc, &p.0, memo));
-        let gdj_fuera = if es130 && d.fiscal.gdj && !modelo_130::con_gdj(d) { crate::hacienda::irpf::irpf_acumulado(d, anio, &fin).gdj } else { 0.0 };
+        let gdj_fuera = if es130 && d.fiscal.gdj && !modelo_130::con_gdj(d) { modelo_130::acumulado(d, anio, q).gdj } else { 0.0 };
         Modelo {
             modelo,
             anio,

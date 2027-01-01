@@ -11,7 +11,7 @@
 //!    trimestres se encadenan (casillas 05 y 15, con los 130 anteriores del año que tocaba presentar). Según las
 //!    instrucciones oficiales del 130 (sede.agenciatributaria.gob.es → IRPF → Modelo 130 → Instrucciones), que se
 //!    citan en cada casilla.
-use super::irpf::irpf_acumulado;
+use super::irpf::{gdj_reglas_130, irpf_acumulado, irpf_acumulado_con, Acumulado};
 use super::formulario::{Diseno, Formulario, QueCasillas};
 use super::modelo::{Memo, Modelo, Periodicidad, Trimestral};
 use crate::dominio::factura::{emitidas, totales_factura};
@@ -86,10 +86,15 @@ pub fn con_gdj(d: &Datos) -> bool {
     d.fiscal.gdj && d.fiscal.gdj130
 }
 
+/// Lo acumulado desde el 1 de enero hasta el final del trimestre `q`, con los gastos de difícil justificación que
+/// lleva el 130 de ese trimestre (`gdj_reglas_130`).
+pub fn acumulado(d: &Datos, anio: i32, q: u32) -> Acumulado {
+    irpf_acumulado_con(d, anio, &periodo(anio, q).1, gdj_reglas_130(anio, q))
+}
+
 /// El 130 calculado con tus facturas y gastos.
 pub fn calcular(d: &Datos, anio: i32, q: u32, memo: &mut Memo) -> Casillas {
-    let hasta = periodo(anio, q).1;
-    let a = irpf_acumulado(d, anio, &hasta);
+    let a = acumulado(d, anio, q);
     let c1 = a.ingresos;
     let c2 = if con_gdj(d) { a.gastos } else { r2(a.gastos - a.gdj) };
     let c3 = r2(c1 - c2);
@@ -312,11 +317,17 @@ mod tests {
         let mut d = con_alta_en_agosto();
         let sin = calcular(&d, 2026, 3, &mut Memo::default());
         assert_eq!((sin.v(2), sin.v(3), sin.v(4)), (0.0, 10000.0, 2000.0));
-        assert_eq!(irpf_acumulado(&d, 2026, "2026-09-30").gdj, 500.0);
+        // La Renta de 2026 lleva el 10 % (DA 67.ª del RDL 43/2026); los 130 del 1T al 3T, el 5 % con que se presentaron.
+        assert_eq!(irpf_acumulado(&d, 2026, "2026-09-30").gdj, 1000.0);
+        assert_eq!(acumulado(&d, 2026, 3).gdj, 500.0);
         // Quien lo tenga pedido para los 130 lo sigue teniendo.
         d.fiscal.gdj130 = true;
         let con = calcular(&d, 2026, 3, &mut Memo::default());
         assert_eq!((con.v(2), con.v(3), con.v(4)), (500.0, 9500.0, 1900.0));
+        // El del 4T, acumulado desde el 1 de enero, ya con el 10 %: «se tendrá en cuenta […] en el pago fraccionado
+        // correspondiente al cuarto trimestre de 2026».
+        let cuarto = calcular(&d, 2026, 4, &mut Memo::default());
+        assert_eq!((cuarto.v(2), cuarto.v(3), cuarto.v(4)), (1000.0, 9000.0, 1800.0));
     }
 
     /// La casilla 13 sale de la Renta del año anterior (0224) antes que de la fecha de alta.
