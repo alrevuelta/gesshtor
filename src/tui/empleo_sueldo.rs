@@ -4,8 +4,10 @@
 //!   en escalera, de lo que le costaste a tu empresa a lo que te quedó, lo que te quedó al mes de media (en verde) y
 //!   cuánto se fue en impuestos y cotizaciones. Las cifras, las de la cuenta del año (`informe::reparto`, como en
 //!   Inicio y en Años). Sin Renta ni nóminas apuntadas no se sabe lo que te retienen: va, con «≈», lo que le toca a tu
-//!   sueldo (`prevision::retencion_justa`). Al lado, si te retienen bien: con la Renta, lo que salió; sin ella, lo que
-//!   te tocaría por tus nóminas apuntadas (`informe::empleo::retencion`).
+//!   sueldo (`prevision::retencion_justa`). Con solo algunas nóminas apuntadas, los demás meses liquidados van,
+//!   también con «≈», con lo cotizado y el mismo % de IRPF (`informe::empleo::sin_apuntar`). Al lado, si te
+//!   retienen bien: con la Renta, lo que salió; sin ella, lo que te tocaría por tus nóminas apuntadas
+//!   (`informe::empleo::retencion`).
 //! - Debajo, mes a mes: de tus nóminas apuntadas o, si no, de la Seguridad Social (≈, lo cotizado).
 //!
 //! «d» abre el detalle: lo cotizado por grupos, cada uno con lo que supone de tu base de cotización. Enter abre un mes
@@ -183,7 +185,7 @@ impl Sueldo {
         self.reparto = r.sueldo.is_some().then_some(r);
         let con_nomina = a.ss.as_ref().map_or(0, |n| n.con_nomina);
         self.meses_bruto = match a.bruto.map(|b| b.de) {
-            Some(Fuente::Nominas) => self.meses.iter().filter(|m| m.nomina.is_some()).count(),
+            Some(Fuente::Nominas) => self.meses.iter().filter(|m| m.nomina.is_some()).count() + a.sin_apuntar.meses,
             Some(Fuente::Cotizado | Fuente::SeguridadSocial) => con_nomina,
             Some(Fuente::Renta(_)) if con_nomina == 12 => 12,
             _ => 0,
@@ -212,7 +214,11 @@ impl Sueldo {
         let fuente = match a.bruto.map(|b| b.de) {
             Some(Fuente::Nominas) => {
                 let n = self.meses.iter().filter(|m| m.nomina.is_some()).count();
-                format!("tus nóminas apuntadas ({n} {})", if n == 1 { "mes" } else { "meses" })
+                let apuntadas = format!("tus nóminas apuntadas ({n} {})", if n == 1 { "mes" } else { "meses" });
+                match a.sin_apuntar.meses {
+                    0 => apuntadas,
+                    k => format!("{apuntadas} y la Seguridad Social ({k} más, aprox.)"),
+                }
             }
             Some(Fuente::Cotizado) => "la Seguridad Social: el bruto es lo cotizado, aproximado".into(),
             Some(de) => format!("{}{}", de.texto(), if a.empresa.is_some() { " y la Seguridad Social" } else { "" }),
@@ -245,14 +251,18 @@ impl Sueldo {
     /// Lo que pasó con tu sueldo, en escalera como en la calculadora (cifras acabando en `fin`): de lo que le costaste
     /// a tu empresa (si lo dice la Seguridad Social) a lo que te quedó; lo que te quedó al mes de media (si se sabe en
     /// cuántos meses); y cuánto se fue en impuestos y cotizaciones. Con «≈» lo aproximado: el bruto, si es lo cotizado;
-    /// el IRPF (y lo que te quedó), si es lo que le toca a tu sueldo. Devuelve las líneas y cuál es la del mes.
+    /// el IRPF (y lo que te quedó), si es lo que le toca a tu sueldo; los dos, si hay meses sin nómina apuntada.
+    /// Devuelve las líneas y cuál es la del mes.
     fn escalera(&self, fin: u16, compacto: bool) -> (Vec<Line<'static>>, Option<usize>) {
         let Some((r, f)) = self.cuenta() else { return (Vec::new(), None) };
         let (bruto, empresa) = r.sueldo.unwrap_or((f.generado, 0.0));
         let gris = tema::apagado();
         let n = Style::new();
         let fuerte = Style::new().add_modifier(Modifier::BOLD);
-        let aprox = matches!(self.cache.anio.bruto.map(|b| b.de), Some(Fuente::Cotizado));
+        // Con meses sin apuntar, el bruto y también el IRPF van estimados en parte.
+        let falta = self.cache.anio.sin_apuntar;
+        let estimado = falta.meses > 0;
+        let aprox = estimado || matches!(self.cache.anio.bruto.map(|b| b.de), Some(Fuente::Cotizado));
         let paso = |signo: &str, et: &str, x: f64, st: Style, aprox: bool| {
             let cifra = format!("{}{}", if aprox { "≈ " } else { "" }, fmt::eur(x));
             guia(Line::from(vec![Span::styled(format!("{signo:<2}"), gris), Span::styled(et.to_string(), st)]), cifra, st, fin)
@@ -272,9 +282,11 @@ impl Sueldo {
         }
         let (irpf, supuesto) = self.irpf_supuesto.map_or((f.irpf, false), |x| (x, true));
         let et = if r.con_renta { anios_reparto::et_irpf(&r).trim_start().trim_start_matches('−').trim_start() } else { "IRPF pagado por ti" };
-        v.push(paso("−", et, irpf, n, supuesto));
+        v.push(paso("−", et, irpf, n, supuesto || estimado));
         if supuesto {
             v.push(Line::styled("    si es lo justo: apunta tus nóminas (n) para saberlo", gris));
+        } else if estimado {
+            v.push(Line::styled(format!("    estimado en parte: {} sin nómina apuntada (n)", falta.texto_meses()), gris));
         }
         let queda = r2(f.queda - if supuesto { irpf } else { 0.0 });
         let pasado = self.cache.anio.anio < fmt::anio_actual();
@@ -790,6 +802,38 @@ mod tests {
         ir(&mut a, "Inicio");
         let ini = ver(&mut a, 120, 40);
         assert!(ini.contains("39.621,00 €") && ini.contains("9.621,00 €") && ini.contains("1.944,00 €"), "{ini}");
+    }
+
+    /// Con solo una nómina apuntada de once meses liquidados, los otros diez cuentan igual: su sueldo, lo cotizado, y
+    /// su IRPF, al mismo % que en la apuntada (≈). Antes salía el sueldo de un mes menos las cotizaciones de once.
+    #[test]
+    fn con_solo_algunas_nominas_los_demas_meses_se_estiman() {
+        let y = fmt::anio_actual();
+        let mut d = Datos::default();
+        con_ss(&mut d, y, 1..=11, &[("Empresa Inventada SL", 2500.0)]);
+        d.nominas.push(Nomina { id: "n11".into(), anio: y, empresa: "Empresa Inventada SL".into(), mes: 11, dinerario: 2500.0, retenciones: 375.0, ss: 162.0, ..Default::default() });
+        let det = crate::informe::anio::detalle(&d, y);
+        let r = crate::informe::reparto::reparto(&d, &det, None);
+        assert_eq!((det.anio.queda, r.total.queda), (21593.0, 21593.0));
+        assert_eq!((det.anio.sin_apuntar.meses, det.anio.sin_apuntar.sueldo, det.anio.sin_apuntar.irpf), (10, 25000.0, 3750.0));
+        let mut a = en(d, y);
+        let p = ver(&mut a, 120, 40);
+        assert!(fila(&p, "coste para tu empresa").ends_with("≈ 36.319,25 €"), "{p}");
+        assert!(fila(&p, "= tu sueldo bruto").ends_with("≈ 27.500,00 €"), "{p}");
+        assert!(fila(&p, "− Seguridad Social pagada por ti").ends_with(" 1.782,00 €"), "{p}");
+        assert!(fila(&p, "− IRPF pagado por ti").ends_with("≈ 4.125,00 €"), "{p}");
+        assert!(fila(&p, "= te queda").ends_with("≈ 21.593,00 €"), "{p}");
+        assert!(fila(&p, "te queda al mes, de media (11 meses)").ends_with("≈ 1.963,00 €"), "{p}");
+        assert!(p.contains("estimado en parte: 10 meses sin nómina apuntada"), "{p}");
+        teclas(&mut a, "d");
+        let detalle = ver(&mut a, 120, 40);
+        assert!(detalle.contains("Aproximado: 10 meses sin nómina apuntada"), "{detalle}");
+        teclas(&mut a, "<esc>");
+        // En Inicio, lo mismo, y dicho.
+        ir(&mut a, "Inicio");
+        let ini = ver(&mut a, 120, 40);
+        assert!(ini.contains("27.500,00 €") && ini.contains("4.125,00 €") && ini.contains("21.593,00 €"), "{ini}");
+        assert!(ini.contains("estimado en parte: 10 meses sin nómina apuntada"), "{ini}");
     }
 
     /// Con la Renta y la Seguridad Social, de dos empresas y con algo en especie: el IRPF, el de la Renta (con lo

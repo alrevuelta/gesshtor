@@ -164,6 +164,10 @@ fn tu_anio(r: &Reparto, i: &Datos, ap: Option<&Apartar>, fin: u16) -> Vec<Fila> 
         {
             v.push(Fila::Linea(Line::styled(format!("    sin lo retenido en tu nómina (≈ {}, si es lo justo)", eur(x)), gris)));
         }
+        // Con solo algunas apuntadas, los demás meses van estimados.
+        if et.starts_with("IRPF") && r.sin_apuntar.meses > 0 {
+            v.push(Fila::Linea(Line::styled(format!("    estimado en parte: {} sin nómina apuntada", r.sin_apuntar.texto_meses()), gris)));
+        }
         if et == "tu cuota de autónomo"
             && let Some((cuota, _)) = i.autonomo.as_ref().and_then(|a| a.cuota.as_ref())
         {

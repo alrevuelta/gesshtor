@@ -230,6 +230,8 @@ pub struct EmpleoAnio {
     /// ¿Hay Renta de ese año? Y, si tiene trabajo, el sueldo que dice.
     pub con_renta: bool,
     pub bruto_renta: Option<f64>,
+    /// Con solo algunas nóminas apuntadas: los meses que van estimados (ya en `bruto` e `irpf`).
+    pub sin_apuntar: SinApuntar,
 }
 
 impl EmpleoAnio {
@@ -344,6 +346,40 @@ pub fn nominas_anio(d: &Datos, anio: i32) -> Vec<&Nomina> {
     v
 }
 
+/// Los meses que cobraste y no has apuntado, en un año del que solo tienes algunas nóminas: los que liquidó la
+/// Seguridad Social y no tienen nómina tuya. Cuentan como los demás, aproximados: el sueldo, lo cotizado; y el IRPF,
+/// al mismo % que te retienen en las apuntadas.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SinApuntar {
+    pub meses: usize,
+    pub sueldo: f64,
+    pub irpf: f64,
+}
+
+impl SinApuntar {
+    /// «1 mes», «10 meses»
+    pub fn texto_meses(&self) -> String {
+        if self.meses == 1 { "1 mes".into() } else { format!("{} meses", self.meses) }
+    }
+}
+
+/// Ver `SinApuntar`. Nada si ese año tiene Renta (sale todo de ella) o no tiene ninguna nómina apuntada (sale todo
+/// de la Seguridad Social). Tampoco si alguna no dice su mes: no se sabría cuáles faltan.
+pub fn sin_apuntar(d: &Datos, anio: i32, n: Option<&NominaAnio>) -> SinApuntar {
+    let l = nominas_anio(d, anio);
+    if super::renta_de(d, anio).is_some() || l.is_empty() || l.iter().any(|x| !(1..=12).contains(&x.mes)) {
+        return SinApuntar::default();
+    }
+    let faltan: Vec<&MesSs> = n
+        .iter()
+        .flat_map(|n| &n.meses)
+        .filter(|m| m.sueldo > DIF && !l.iter().any(|x| x.mes == crate::dominio::fmt::mes_de(&m.ym)))
+        .collect();
+    let sueldo = r2(faltan.iter().map(|m| m.sueldo).sum());
+    let retenido = pct(l.iter().map(|x| x.retenciones).sum(), l.iter().map(|x| x.bruto()).sum());
+    SinApuntar { meses: faltan.len(), sueldo, irpf: r2(sueldo * retenido / 100.0) }
+}
+
 /// El empleo de un año (ver `EmpleoAnio`).
 pub fn empleo_anio(d: &Datos, anio: i32) -> EmpleoAnio {
     let r = super::renta_de(d, anio);
@@ -354,15 +390,16 @@ pub fn empleo_anio(d: &Datos, anio: i32) -> EmpleoAnio {
     let hay_l = !l.is_empty();
     let ss = n.as_ref().filter(|n| n.con_nomina > 0);
     let cifra = |v: f64, de: Fuente| Cifra { v, de };
+    let falta = sin_apuntar(d, anio, n.as_ref());
 
     let bruto = t
         .map(|t| cifra(t.integros, Fuente::Renta(anio)))
-        .or_else(|| hay_l.then(|| cifra(r2(suma(|n| n.dinerario) + suma(|n| n.especie)), Fuente::Nominas)))
+        .or_else(|| hay_l.then(|| cifra(r2(suma(|n| n.dinerario) + suma(|n| n.especie) + falta.sueldo), Fuente::Nominas)))
         .or_else(|| ss.map(|n| cifra(n.sueldo, Fuente::Cotizado)));
     let irpf = t
         .and_then(|t| t.retenciones)
         .map(|v| cifra(v, Fuente::Renta(anio)))
-        .or_else(|| hay_l.then(|| cifra(suma(|n| n.retenciones), Fuente::Nominas)));
+        .or_else(|| hay_l.then(|| cifra(r2(suma(|n| n.retenciones) + falta.irpf), Fuente::Nominas)));
     let tu_ss = ss
         .map(|n| cifra(n.cuota.trabajador, Fuente::SeguridadSocial))
         .or_else(|| t.filter(|t| t.ss.abs() > DIF).map(|t| cifra(t.ss, Fuente::Renta(anio))))
@@ -387,6 +424,7 @@ pub fn empleo_anio(d: &Datos, anio: i32) -> EmpleoAnio {
         nominas: l.len(),
         con_renta: r.is_some(),
         bruto_renta: t.map(|t| t.integros),
+        sin_apuntar: falta,
         ss: n,
     }
 }

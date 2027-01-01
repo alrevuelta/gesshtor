@@ -159,7 +159,7 @@ fn de_renta(y: i32, casillas: &[u32]) -> Vec<Fuente> {
 pub struct Irpf {
     /// El IRPF del año: la cuota de la Renta o, sin ella, lo adelantado.
     pub total: f64,
-    /// Lo retenido en tu nómina (None: no se sabe).
+    /// Lo retenido en tu nómina (con meses sin apuntar, en parte estimado; None: no se sabe).
     pub nomina: Option<f64>,
     /// Cómo se pagó (con Renta) o lo adelantado hasta ahora (sin ella).
     pub filas: Vec<Fila>,
@@ -205,7 +205,8 @@ fn hasta_nomina(l: &[&crate::dominio::Nomina]) -> String {
 }
 
 /// El IRPF de un año (`irpfAnio`): con la Renta, su cuota y cómo se pagó; sin ella, lo adelantado (lo retenido
-/// en tus nóminas apuntadas, tus 130 y lo que te retienen tus clientes en las facturas).
+/// en tus nóminas apuntadas, tus 130 y lo que te retienen tus clientes en las facturas). Con solo algunas nóminas
+/// apuntadas, también lo estimado de los meses que faltan (ver `empleo::SinApuntar`).
 pub fn irpf_anio(d: &Datos, y: i32, n: Option<&NominaAnio>) -> Irpf {
     if let Some(r) = renta_de(d, y) {
         return irpf_renta(d, r, y);
@@ -220,8 +221,13 @@ pub fn irpf_anio(d: &Datos, y: i32, n: Option<&NominaAnio>) -> Irpf {
     let mut nomina = None;
     if !l.is_empty() {
         let x = r2(l.iter().map(|n| n.retenciones).sum());
-        nomina = Some(x);
         filas.push(fila("Retenido en tu nómina", Some(x), hasta_nomina(&l), texto("tus nóminas apuntadas")).origen(Origen::Apuntado));
+        let falta = empleo::sin_apuntar(d, y, n);
+        if falta.meses > 0 {
+            let nota = format!("estimado: {} sin nómina apuntada, al mismo % que en las apuntadas", falta.texto_meses());
+            filas.push(fila("Retenido en los meses sin apuntar", Some(falta.irpf), nota, vec![]).origen(Origen::Estimado));
+        }
+        nomina = Some(r2(x + falta.irpf));
     } else if con_nomina {
         filas.push(fila("Retenido en tu nómina", None, "solo lo dicen tus nóminas: Hacienda no lo tiene hasta que tu empresa lo declara, en enero", vec![]).origen(Origen::Apuntado));
     }
@@ -323,7 +329,8 @@ pub struct Ganado {
     pub partes: Vec<(Concepto, f64)>,
     /// Del sueldo, lo que fue en especie.
     pub especie: f64,
-    /// El sueldo, aproximado: lo cotizado según la Seguridad Social (no hay nóminas apuntadas).
+    /// El sueldo, aproximado: lo cotizado según la Seguridad Social (el año entero, si no hay nóminas apuntadas, o
+    /// los meses que faltan).
     pub aprox: bool,
     /// Sin Renta: sin intereses, dividendos ni ganancias.
     pub sin_ahorro: bool,
@@ -339,7 +346,8 @@ pub fn bruto_actividad(facturado: f64, gastos: f64) -> String {
 }
 
 /// Lo que ganaste en el año antes de impuestos y cotizaciones, sin lo que paga tu empresa por ti (`ganadoAnio`).
-/// Con la Renta sale de ella; si no, de tus facturas y gastos y de tu nómina (apuntada o, aproximada, lo cotizado).
+/// Con la Renta sale de ella; si no, de tus facturas y gastos y de tu nómina (mes a mes: la apuntada o, si falta,
+/// aproximada, lo cotizado).
 pub fn ganado_anio(d: &Datos, y: i32, n: Option<&NominaAnio>, r: Option<&Renta>) -> Ganado {
     match r {
         Some(r) => ganado_renta(r, y),
@@ -467,11 +475,19 @@ fn ganado_sin_renta(d: &Datos, y: i32, n: Option<&NominaAnio>) -> Ganado {
     let hasta = if fin < hoy { fin } else { hoy };
     let l = nominas(d, y);
     if !l.is_empty() {
-        let sueldo = r2(l.iter().map(|n| n.bruto()).sum());
+        let falta = empleo::sin_apuntar(d, y, n);
+        let sueldo = r2(l.iter().map(|n| n.bruto()).sum::<f64>() + falta.sueldo);
         g.especie = r2(l.iter().map(|n| n.especie).sum());
         g.partes.push((Concepto::Sueldo, sueldo));
         let especie = if g.especie.abs() > DIF { format!(" · {} en especie", eur(g.especie)) } else { String::new() };
-        g.filas.push(fila("Sueldo", Some(sueldo), format!("{}{especie}", hasta_nomina(&l)), texto("tus nóminas apuntadas")).de(Concepto::Sueldo).origen(Origen::Apuntado));
+        let f = if falta.meses == 0 {
+            fila("Sueldo", Some(sueldo), format!("{}{especie}", hasta_nomina(&l)), texto("tus nóminas apuntadas")).origen(Origen::Apuntado)
+        } else {
+            g.aprox = true;
+            let nota = format!("aproximado: {} sin nómina apuntada, con lo cotizado{especie}", falta.texto_meses());
+            fila("Sueldo", Some(sueldo), nota, texto("tus nóminas apuntadas y la Seguridad Social")).origen(Origen::Estimado)
+        };
+        g.filas.push(f.de(Concepto::Sueldo));
     } else if let Some(n) = n.filter(|n| n.con_nomina > 0) {
         g.partes.push((Concepto::Sueldo, n.sueldo));
         g.aprox = true;
@@ -574,6 +590,8 @@ pub struct Anio {
     pub con_renta: bool,
     /// El sueldo, aproximado (lo cotizado).
     pub sueldo_aprox: bool,
+    /// Con solo algunas nóminas apuntadas: los meses que van estimados (ya en el sueldo y en el IRPF).
+    pub sin_apuntar: empleo::SinApuntar,
     /// Sin intereses, dividendos ni ganancias (no hay Renta).
     pub sin_ahorro: bool,
 }
@@ -646,6 +664,7 @@ pub fn detalle(d: &Datos, y: i32) -> Detalle {
         falta_nomina: irpf.falta_nomina,
         con_renta: r.is_some(),
         sueldo_aprox: ganado.aprox,
+        sin_apuntar: empleo::sin_apuntar(d, y, n.as_ref()),
         sin_ahorro: ganado.sin_ahorro,
     };
 
@@ -657,7 +676,9 @@ pub fn detalle(d: &Datos, y: i32) -> Detalle {
     if anio.falta_nomina {
         notas.push("Falta el IRPF de tu nómina: solo lo dicen tus nóminas (Hacienda no lo tiene hasta enero). Apúntalas en Empleo.".into());
     }
-    if anio.sueldo_aprox {
+    if anio.sin_apuntar.meses > 0 {
+        notas.push(format!("El sueldo y el IRPF son aproximados: hay {} sin nómina apuntada. Apunta las que faltan en Empleo para afinarlos.", anio.sin_apuntar.texto_meses()));
+    } else if anio.sueldo_aprox {
         notas.push("El sueldo es aproximado: lo cotizado según la Seguridad Social. Apunta tus nóminas para afinarlo.".into());
     }
     if r.is_none() {

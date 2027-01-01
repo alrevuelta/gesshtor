@@ -189,6 +189,9 @@ pub(super) fn sueldo(f: &Fuente, r: &Reparto, w: usize) -> Vec<Line<'static>> {
         }
     }
     p.paso("= Te queda", queda(f.queda), f.queda, "");
+    if r.sin_apuntar.meses > 0 {
+        p.nota(format!("Aproximado: {} sin nómina apuntada, con el sueldo cotizado y {} de IRPF estimado.", r.sin_apuntar.texto_meses(), eur(r.sin_apuntar.irpf)), w);
+    }
     if r.especie > DIF {
         p.nota(format!("De ello, {} en especie (acciones, seguro, coche…).", eur(r.especie)), w);
     }
@@ -502,6 +505,7 @@ mod tests {
             ajustes: 0.0,
             iva: Some((4200.0, 3150.0, 4)),
             con_renta: true,
+            sin_apuntar: Default::default(),
         }
     }
 

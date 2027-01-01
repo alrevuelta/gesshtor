@@ -15,6 +15,7 @@
 //! ti: lo paga tu cliente (si es una empresa, se lo deduce; si es un particular, puede que en parte salga de tu
 //! margen, pero eso no se sabe).
 use super::anio::{Concepto, Detalle};
+use super::empleo::SinApuntar;
 use crate::dominio::fmt::{r2, DIF};
 use crate::dominio::renta::Renta;
 use crate::dominio::{Datos, Valor};
@@ -86,6 +87,8 @@ pub struct Reparto {
     /// El IVA de tu actividad según tus 303 leídos: (cobrado a tus clientes, deducido de tus compras, cuántos 303).
     pub iva: Option<(f64, f64, usize)>,
     pub con_renta: bool,
+    /// Con solo algunas nóminas apuntadas: los meses del sueldo que van estimados.
+    pub sin_apuntar: SinApuntar,
 }
 
 pub const SUELDO: &str = "Sueldo";
@@ -183,6 +186,7 @@ pub fn reparto(d: &Datos, det: &Detalle, r: Option<&Renta>) -> Reparto {
         ajustes,
         iva,
         con_renta: a.con_renta,
+        sin_apuntar: a.sin_apuntar,
     }
 }
 
