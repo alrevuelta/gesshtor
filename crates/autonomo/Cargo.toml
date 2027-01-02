@@ -1,0 +1,11 @@
+[package]
+name = "autonomo-es"
+description = "Los impuestos de un autónomo en España (modelos 130, 303, 390, 347 y 349 y el IRPF de la actividad), por año y sin estimaciones: lo que no se sabe, se dice."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["irpf", "iva", "autonomo", "hacienda", "spain"]
+categories = ["finance"]
+
+[dependencies]

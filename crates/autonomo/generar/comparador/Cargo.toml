@@ -1,0 +1,16 @@
+[package]
+name = "comparar"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Temporal: compara `autonomo-es` con el cálculo de gesshtor que hay ahora (`gesshtor-impuestos` y `gesshtor`) y genera
+# `tests/dorados.rs`. Cuando gesshtor use el crate y se borre el cálculo viejo, ya no compila ni hace falta: se borra entero.
+[dependencies]
+gesshtor-impuestos = { path = "../../../impuestos" }
+gesshtor = { path = "../../../.." }
+autonomo-es = { path = "../.." }
+serde_json = "1"
+
+# Su propio espacio de trabajo: no es un miembro del de gesshtor (`cargo test` de la raíz no lo compila).
+[workspace]

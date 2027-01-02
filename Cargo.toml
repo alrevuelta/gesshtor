@@ -3,8 +3,8 @@
 # - crates/recibos: leer una factura o un tique y sacar sus datos (ocr, lector).
 # `cargo test` y `cargo clippy` pasan por los tres (default-members). La web compila aparte (web/nucleo).
 [workspace]
-members = [".", "crates/impuestos", "crates/recibos"]
-default-members = [".", "crates/impuestos", "crates/recibos"]
+members = [".", "crates/impuestos", "crates/recibos", "crates/autonomo"]
+default-members = [".", "crates/impuestos", "crates/recibos", "crates/autonomo"]
 resolver = "3"
 
 [workspace.package]
